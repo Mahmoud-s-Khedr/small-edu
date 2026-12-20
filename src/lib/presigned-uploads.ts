@@ -59,32 +59,38 @@ export async function createPresignedUpload(
   };
 }
 
-/** Creates a short-lived capability to download one private R2 object. */
-export async function createPresignedDownload(
-  env: Env,
-  key: string,
-  options: { contentType?: string; filename?: string } = {},
-): Promise<string> {
-  if (!env.R2_ACCOUNT_ID || !env.R2_S3_ACCESS_KEY_ID || !env.R2_S3_SECRET_ACCESS_KEY) {
-    throw serviceUnavailable('Direct downloads are not configured');
-  }
-  const endpoint = new URL(`https://${env.R2_BUCKET_NAME ?? 'medly-storage'}.${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key.split('/').map(encodeURIComponent).join('/')}`);
-  endpoint.searchParams.set('X-Amz-Expires', String(URL_TTL_SECONDS));
-  // These S3 response overrides are part of the signature, so a recipient
-  // cannot alter the MIME type or force a different filename.
-  if (options.contentType) endpoint.searchParams.set('response-content-type', options.contentType);
-  if (options.filename) endpoint.searchParams.set('response-content-disposition', `attachment; filename="${options.filename.replaceAll('"', '')}"`);
-  const client = new AwsClient({
-    accessKeyId: env.R2_S3_ACCESS_KEY_ID,
-    secretAccessKey: env.R2_S3_SECRET_ACCESS_KEY,
-    service: 's3',
-    region: 'auto',
-  });
-  const signed = await client.sign(endpoint, {
-    method: 'GET',
-    aws: { signQuery: true, service: 's3', region: 'auto' },
-  });
-  return signed.url;
+// Keep credentials and the signing key cache local to a single response.
+// Instantiate lazily so empty lists and text-only cards need no R2 secrets.
+export function downloadSigner(env: Env) {
+  let client: AwsClient | undefined;
+  let firstSignature: Promise<Request> | undefined;
+  return async (key: string, options: { contentType?: string; filename?: string } = {}): Promise<string> => {
+    if (!env.R2_ACCOUNT_ID || !env.R2_S3_ACCESS_KEY_ID || !env.R2_S3_SECRET_ACCESS_KEY) {
+      throw serviceUnavailable('Direct downloads are not configured');
+    }
+    const endpoint = new URL(`https://${env.R2_BUCKET_NAME ?? 'medly-storage'}.${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key.split('/').map(encodeURIComponent).join('/')}`);
+    endpoint.searchParams.set('X-Amz-Expires', String(URL_TTL_SECONDS));
+    // These S3 response overrides are part of the signature, so a recipient
+    // cannot alter the MIME type or force a different filename.
+    if (options.contentType) endpoint.searchParams.set('response-content-type', options.contentType);
+    if (options.filename) endpoint.searchParams.set('response-content-disposition', `attachment; filename="${options.filename.replaceAll('"', '')}"`);
+    client ??= new AwsClient({
+      accessKeyId: env.R2_S3_ACCESS_KEY_ID,
+      secretAccessKey: env.R2_S3_SECRET_ACCESS_KEY,
+      service: 's3',
+      region: 'auto',
+    });
+    // aws4fetch fills its key cache asynchronously. Let the first signature
+    // populate it before signing the remaining URLs in parallel.
+    if (firstSignature) await firstSignature;
+    const signature = client.sign(endpoint, {
+      method: 'GET',
+      aws: { signQuery: true, service: 's3', region: 'auto' },
+    });
+    firstSignature ??= signature;
+    const signed = await signature;
+    return signed.url;
+  };
 }
 
 /** Verifies a direct upload before it can become application data. */

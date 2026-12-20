@@ -1,3 +1,4 @@
+import { telemetryRoutes } from './routes/telemetry';
 import { cors } from 'hono/cors';
 import { OpenAPIHono } from '@hono/zod-openapi';
 import { swaggerUI } from '@hono/swagger-ui';
@@ -39,6 +40,7 @@ app.get('/api/v1/docs', swaggerUI({ url: '/api/v1/openapi' }));
 api.route('/health', healthRoutes);
 api.route('/auth', authRoutes);
 api.route('/me', meRoutes);
+api.route('/telemetry', telemetryRoutes);
 api.route('/modules', moduleRoutes);
 api.route('/payment-methods', paymentMethodRoutes);
 api.route('/', catalogRoutes);

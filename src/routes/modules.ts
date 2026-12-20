@@ -6,7 +6,7 @@ import { flashcards, lectureMaterials, lectures, modules } from '../db/schema';
 import { conflict, notFound } from '../lib/errors';
 import { pagination, paginationQuery } from '../lib/pagination';
 import { facultyNameInput, lectureInput, lecturePatch, moduleIdParam, moduleInput, modulePatch } from '../lib/validation';
-import { withModuleAccessStatus } from '../lib/access';
+import { moduleFields } from '../lib/access';
 import { deletePrivateObjects } from '../lib/storage';
 import { requireAdmin, requireAuth } from '../middleware/auth';
 import type { AppBindings } from '../types';
@@ -44,11 +44,11 @@ moduleRoutes.get('/', async (c) => {
   const where = filters.length ? and(...filters) : undefined;
   const p = pagination(query);
   const database = db(c.env.DB);
-  const [items, totalRow] = await Promise.all([
-    database.select().from(modules).where(where).orderBy(desc(modules.createdAt)).limit(p.limit).offset(p.offset),
-    database.select({ total: count() }).from(modules).where(where).get(),
+  const [items, [totalRow]] = await database.batch([
+    database.select(moduleFields(c.get('user'))).from(modules).where(where).orderBy(desc(modules.createdAt)).limit(p.limit).offset(p.offset),
+    database.select({ total: count() }).from(modules).where(where),
   ]);
-  return c.json({ data: await withModuleAccessStatus(c.env, c.get('user'), items), meta: { ...p, total: totalRow?.total ?? 0 } });
+  return c.json({ data: items, meta: { ...p, total: totalRow?.total ?? 0 } });
 });
 
 moduleRoutes.post('/', requireAdmin, async (c) => {
@@ -60,16 +60,14 @@ moduleRoutes.post('/', requireAdmin, async (c) => {
   } catch (error) {
     handleWriteError(error);
   }
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [item]);
-  return c.json({ data: module }, 201);
+  return c.json({ data: { ...item, access_status: 'full_access' } }, 201);
 });
 
 moduleRoutes.get('/:moduleId', async (c) => {
   const { moduleId } = moduleIdParam.parse(c.req.param());
-  const item = await db(c.env.DB).query.modules.findFirst({ where: eq(modules.id, moduleId) });
+  const item = await db(c.env.DB).select(moduleFields(c.get('user'))).from(modules).where(eq(modules.id, moduleId)).get();
   if (!item) throw notFound('Module not found');
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [item]);
-  return c.json({ data: module });
+  return c.json({ data: item });
 });
 
 moduleRoutes.patch('/:moduleId', requireAdmin, async (c) => {
@@ -83,7 +81,7 @@ moduleRoutes.patch('/:moduleId', requireAdmin, async (c) => {
   } catch (error) {
     handleWriteError(error);
   }
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [{ ...existing, ...input, updatedAt: new Date() }]);
+  const module = { ...existing, ...input, updatedAt: new Date(), access_status: 'full_access' };
   return c.json({ data: module });
 });
 
@@ -115,13 +113,11 @@ moduleRoutes.get('/:moduleId/lectures', async (c) => {
   const p = pagination(query);
   const database = db(c.env.DB);
   const [items, totalRow] = await Promise.all([
-    database.select({ lecture: lectures, module: modules }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
+    database.select({ lecture: lectures, module: moduleFields(c.get('user')) }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
       .where(and(...filters)).orderBy(desc(lectures.lectureDate)).limit(p.limit).offset(p.offset),
     database.select({ total: count() }).from(lectures).where(and(...filters)).get(),
   ]);
-  const moduleDtos = await withModuleAccessStatus(c.env, c.get('user'), items.map((item) => item.module));
-  return c.json({ data: items.map(({ lecture }, index) => {
-    const module = moduleDtos[index]!;
+  return c.json({ data: items.map(({ lecture, module }) => {
     const canWatch = module.access_status === 'approved' || module.access_status === 'full_access';
     return { ...lecture, videoUrl: canWatch ? lecture.videoUrl : null, videoLocked: !canWatch, module };
   }), meta: { ...p, total: totalRow?.total ?? 0 } });
@@ -136,7 +132,7 @@ moduleRoutes.post('/:moduleId/lectures', requireAdmin, async (c) => {
   const now = new Date();
   const item = { id: crypto.randomUUID(), moduleId, ...input, videoUrl: input.videoUrl ?? null, createdAt: now, updatedAt: now };
   await database.insert(lectures).values(item);
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [moduleRow]);
+  const module = { ...moduleRow, access_status: 'full_access' };
   return c.json({ data: { ...item, module } }, 201);
 });
 

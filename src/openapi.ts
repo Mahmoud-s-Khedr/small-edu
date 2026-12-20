@@ -1,3 +1,4 @@
+import { telemetryBatch } from './lib/telemetry';
 import { createRoute, OpenAPIHono, z } from '@hono/zod-openapi';
 import type { Env } from 'hono';
 import { adminBookingFilters, bookingFilters } from './lib/booking-filters';
@@ -109,6 +110,18 @@ export class ApiRouter<E extends Env = Env> extends OpenAPIHono<E> {
   }
 }
 
+add({
+  method: 'post', path: '/telemetry', tags: ['Telemetry'], security: auth,
+  summary: 'Report up to 20 mobile performance measurements (16 KiB maximum)',
+  request: { body: { required: true, content: { 'application/json': { schema: telemetryBatch } } } },
+  responses: {
+    204: { description: 'Measurements accepted for logging' },
+    400: { description: 'Malformed JSON' },
+    413: { description: 'Payload exceeds 16 KiB' },
+    415: { description: 'Expected application/json' },
+    429: { description: 'Telemetry rate limit exceeded' },
+  },
+});
 add({ method: 'get', path: '/health', tags: ['System'], summary: 'Health check', responses: { 200: { description: 'Worker is healthy', content: { 'application/json': { schema: envelope(z.object({ status: z.literal('ok') })) } } } } });
 secured('post', '/auth/session', ['Authentication'], 'Create or link the authenticated Firebase user', envelope(z.object({ user, created: z.boolean(), email_verified: z.literal(true) })), { body: { required: false, content: { 'application/json': { schema: authSessionInput.openapi('SessionInput') } } } });
 noContent('post', '/auth/logout', ['Authentication'], 'Release the matching student device before Firebase sign-out');

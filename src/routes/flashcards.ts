@@ -5,7 +5,7 @@ import { flashcards, lectures, uploads, userFlashcardState } from '../db/schema'
 import { badRequest, conflict, forbidden, notFound, unauthorized } from '../lib/errors';
 import { flashcardIdParam, flashcardInput, flashcardPatch, lectureIdParam } from '../lib/validation';
 import { deletePrivateObjects } from '../lib/storage';
-import { createPresignedDownload } from '../lib/presigned-uploads';
+import { downloadSigner } from '../lib/presigned-uploads';
 import { requireAdmin, requireAuth } from '../middleware/auth';
 import type { AppBindings } from '../types';
 import { z } from 'zod';
@@ -17,21 +17,21 @@ const stateInput = z.object({
 }).refine((value) => Object.keys(value).length > 0, 'At least one state field is required');
 
 const cardResponse = async (
-  env: Env,
+  sign: ReturnType<typeof downloadSigner>,
   card: typeof flashcards.$inferSelect,
   state?: typeof userFlashcardState.$inferSelect,
 ) => {
   const [frontImageUrl, backImageUrl] = await Promise.all([
-    card.frontImageKey ? createPresignedDownload(env, card.frontImageKey) : null,
-    card.backImageKey ? createPresignedDownload(env, card.backImageKey) : null,
+    card.frontImageKey ? sign(card.frontImageKey) : null,
+    card.backImageKey ? sign(card.backImageKey) : null,
   ]);
   return {
-  ...card,
-  frontImageKey: undefined,
-  backImageKey: undefined,
-  frontImageUrl,
-  backImageUrl,
-  state: state ? { knowledge: state.knowledge, hidden: state.hidden, viewedAt: state.viewedAt, updatedAt: state.updatedAt } : null,
+    ...card,
+    frontImageKey: undefined,
+    backImageKey: undefined,
+    frontImageUrl,
+    backImageUrl,
+    state: state ? { knowledge: state.knowledge, hidden: state.hidden, viewedAt: state.viewedAt, updatedAt: state.updatedAt } : null,
   };
 };
 
@@ -58,6 +58,11 @@ async function deleteUnreferencedImages(database: ReturnType<typeof db>, bucket:
   await deletePrivateObjects(bucket, candidates.filter((key) => !referenced.has(key)));
 }
 
+function cardsWithState(database: ReturnType<typeof db>, userId: string) {
+  return database.select({ card: flashcards, state: userFlashcardState }).from(flashcards)
+    .leftJoin(userFlashcardState, and(eq(userFlashcardState.flashcardId, flashcards.id), eq(userFlashcardState.userId, userId)));
+}
+
 export const flashcardRoutes = new ApiRouter<AppBindings>('');
 flashcardRoutes.use('*', requireAuth);
 
@@ -65,12 +70,16 @@ flashcardRoutes.get('/lectures/:lectureId/flashcards', async (c) => {
   const { lectureId } = lectureIdParam.parse(c.req.param());
   const user = c.get('user');
   const database = db(c.env.DB);
-  if (!await database.query.lectures.findFirst({ where: eq(lectures.id, lectureId) })) throw notFound('Lecture not found');
-  const rows = await database.select({ card: flashcards, state: userFlashcardState }).from(flashcards)
-    .leftJoin(userFlashcardState, and(eq(userFlashcardState.flashcardId, flashcards.id), eq(userFlashcardState.userId, user.id)))
-    .where(eq(flashcards.lectureId, lectureId)).orderBy(asc(flashcards.ordering));
-  const visibleRows = rows.filter((row) => user.role === 'ADMIN' || user.role === 'SUPER_ADMIN' || !row.state?.hidden);
-  return c.json({ data: await Promise.all(visibleRows.map((row) => cardResponse(c.env, row.card, row.state ?? undefined))) });
+  // The existence check distinguishes a missing lecture from an empty or fully hidden deck.
+  const [lecture, rows] = await Promise.all([
+    database.select({ id: lectures.id }).from(lectures).where(eq(lectures.id, lectureId)).get(),
+    cardsWithState(database, user.id).where(and(eq(flashcards.lectureId, lectureId),
+      user.role === 'USER' ? sql`coalesce(${userFlashcardState.hidden}, 0) = 0` : undefined,
+    )).orderBy(asc(flashcards.ordering)),
+  ]);
+  if (!lecture) throw notFound('Lecture not found');
+  const sign = downloadSigner(c.env);
+  return c.json({ data: await Promise.all(rows.map(({ card, state }) => cardResponse(sign, card, state ?? undefined))) });
 });
 
 flashcardRoutes.post('/lectures/:lectureId/flashcard-images', requireAdmin, async (c) => {
@@ -97,20 +106,16 @@ flashcardRoutes.post('/lectures/:lectureId/flashcards', requireAdmin, async (c) 
   const now = new Date();
   const item = { id: crypto.randomUUID(), lectureId, frontText: input.frontText ?? null, frontImageKey: input.frontImageKey ?? null, backText: input.backText ?? null, backImageKey: input.backImageKey ?? null, ordering: input.ordering, createdAt: now, updatedAt: now };
   await database.insert(flashcards).values(item);
-  return c.json({ data: await cardResponse(c.env, item) }, 201);
+  return c.json({ data: await cardResponse(downloadSigner(c.env), item) }, 201);
 });
 
 flashcardRoutes.get('/flashcards/:flashcardId', async (c) => {
   const { flashcardId } = flashcardIdParam.parse(c.req.param());
   const user = c.get('user');
   const database = db(c.env.DB);
-  const card = await database.query.flashcards.findFirst({ where: eq(flashcards.id, flashcardId) });
-  if (!card) throw notFound('Flashcard not found');
-  const state = await database.query.userFlashcardState.findFirst({
-    where: and(eq(userFlashcardState.flashcardId, card.id), eq(userFlashcardState.userId, user.id)),
-  });
-  if (state?.hidden && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') throw notFound('Flashcard not found');
-  return c.json({ data: await cardResponse(c.env, card, state) });
+  const row = await cardsWithState(database, user.id).where(eq(flashcards.id, flashcardId)).get();
+  if (!row || (row.state?.hidden && user.role === 'USER')) throw notFound('Flashcard not found');
+  return c.json({ data: await cardResponse(downloadSigner(c.env), row.card, row.state ?? undefined) });
 });
 
 flashcardRoutes.patch('/flashcards/:flashcardId', requireAdmin, async (c) => {
@@ -128,7 +133,7 @@ flashcardRoutes.patch('/flashcards/:flashcardId', requireAdmin, async (c) => {
     card.frontImageKey !== nextCard.frontImageKey ? card.frontImageKey : null,
     card.backImageKey !== nextCard.backImageKey ? card.backImageKey : null,
   ]);
-  return c.json({ data: await cardResponse(c.env, { ...nextCard, updatedAt }) });
+  return c.json({ data: await cardResponse(downloadSigner(c.env), { ...nextCard, updatedAt }) });
 });
 
 flashcardRoutes.delete('/flashcards/:flashcardId', requireAdmin, async (c) => {
@@ -166,9 +171,12 @@ flashcardRoutes.get('/lectures/:lectureId/flashcards/progress', async (c) => {
   const { lectureId } = lectureIdParam.parse(c.req.param());
   const userId = c.get('user').id;
   const database = db(c.env.DB);
-  const total = await database.select({ count: count() }).from(flashcards).where(eq(flashcards.lectureId, lectureId)).get();
-  const states = await database.select({ known: sql<number>`sum(case when ${userFlashcardState.knowledge} = 'KNOWN' then 1 else 0 end)`, hidden: sql<number>`sum(case when ${userFlashcardState.hidden} then 1 else 0 end)` })
-    .from(userFlashcardState).innerJoin(flashcards, eq(flashcards.id, userFlashcardState.flashcardId))
-    .where(and(eq(flashcards.lectureId, lectureId), eq(userFlashcardState.userId, userId))).get();
-  return c.json({ data: { total: total?.count ?? 0, known: states?.known ?? 0, hidden: states?.hidden ?? 0 } });
+  const progress = await database.select({
+    total: count(),
+    known: sql<number>`count(case when ${userFlashcardState.knowledge} = 'KNOWN' then 1 end)`,
+    hidden: sql<number>`count(case when ${userFlashcardState.hidden} then 1 end)`,
+  }).from(flashcards)
+    .leftJoin(userFlashcardState, and(eq(userFlashcardState.flashcardId, flashcards.id), eq(userFlashcardState.userId, userId)))
+    .where(eq(flashcards.lectureId, lectureId)).get();
+  return c.json({ data: progress });
 });

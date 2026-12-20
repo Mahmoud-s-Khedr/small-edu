@@ -14,6 +14,7 @@ you are implementing.
 | [payment-methods.md](payment-methods.md) | Manual-transfer instructions and admin CRUD |
 | [flashcards.md](flashcards.md) | Flashcard content, private-image uploads, and per-user study state |
 | [mcqs.md](mcqs.md) | Multiple-choice question content, correct-choice flags, and answer checks |
+| [telemetry.md](telemetry.md) | Mobile screen and request timings, batching, and privacy |
 | [system.md](system.md) | Health check, request conventions, direct-upload protocol, errors, pagination, and binary downloads |
 
 The live OpenAPI document is also available from a deployed Worker at

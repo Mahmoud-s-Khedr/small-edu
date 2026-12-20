@@ -8,8 +8,8 @@ import { pagination } from '../lib/pagination';
 import { adminBookingFilters, bookingDateBoundary, bookingFilters } from '../lib/booking-filters';
 import { bookingIdParam } from '../lib/validation';
 import { requireAdmin, requireAuth } from '../middleware/auth';
-import { createPresignedDownload } from '../lib/presigned-uploads';
-import { withModuleAccessStatus } from '../lib/access';
+import { downloadSigner } from '../lib/presigned-uploads';
+import { moduleFields } from '../lib/access';
 import type { AppBindings, AuthUser } from '../types';
 
 const createBooking = z.object({ moduleId: z.string().uuid(), receiptKey: z.string().min(1).max(500) });
@@ -26,23 +26,23 @@ function bookingConditions(query: { status?: 'PENDING' | 'ACCEPTED' | 'REJECTED'
 export const bookingRoutes = new ApiRouter<AppBindings>('/bookings');
 bookingRoutes.use('*', requireAuth);
 
-function bookingQuery(env: Env) {
+function bookingQuery(env: Env, actor: AuthUser) {
   return db(env.DB).select({
     booking: bookingRequests,
     user: { id: users.id, name: users.name, email: users.email, role: users.role },
-    module: modules,
+    module: moduleFields(actor),
   }).from(bookingRequests)
     .leftJoin(users, eq(bookingRequests.userId, users.id))
     .innerJoin(modules, eq(bookingRequests.moduleId, modules.id));
 }
 
-async function bookingResponses(env: Env, actor: AuthUser, rows: Awaited<ReturnType<typeof bookingQuery>>, includeReceipt = false) {
-  const moduleDtos = await withModuleAccessStatus(env, actor, rows.map((row) => row.module));
-  return Promise.all(rows.map(async ({ booking, user }, index) => {
+async function bookingResponses(env: Env, rows: Awaited<ReturnType<typeof bookingQuery>>, includeReceipt = false) {
+  const sign = downloadSigner(env);
+  return Promise.all(rows.map(async ({ booking, user, module }) => {
     const { receiptKey, ...publicBooking } = booking;
     return {
-      ...publicBooking, user: user ?? { id: null, name: 'Deleted user', email: null, role: null }, module: moduleDtos[index]!,
-      ...(includeReceipt ? { receiptDownloadUrl: await createPresignedDownload(env, receiptKey, {
+      ...publicBooking, user: user ?? { id: null, name: 'Deleted user', email: null, role: null }, module,
+      ...(includeReceipt ? { receiptDownloadUrl: await sign(receiptKey, {
         contentType: booking.receiptContentType, filename: booking.receiptFilename,
       }) } : {}),
     };
@@ -76,7 +76,7 @@ bookingRoutes.post('/', async (c) => {
     if (error instanceof Error && /UNIQUE constraint failed/.test(error.message)) throw conflict('An active booking already exists for this module');
     throw error;
   }
-  const [response] = await bookingResponses(c.env, user, await bookingQuery(c.env).where(eq(bookingRequests.id, item.id)));
+  const [response] = await bookingResponses(c.env, await bookingQuery(c.env, user).where(eq(bookingRequests.id, item.id)));
   return c.json({ data: response }, 201);
 });
 
@@ -90,10 +90,10 @@ bookingRoutes.delete('/receipt', async (c) => {
 bookingRoutes.get('/', async (c) => {
   const user = c.get('user');
   const query = bookingFilters.parse(c.req.query());
-  const items = await bookingQuery(c.env)
+  const items = await bookingQuery(c.env, user)
     .where(and(eq(bookingRequests.userId, user.id), ...bookingConditions(query)))
     .orderBy(desc(bookingRequests.createdAt));
-  return c.json({ data: await bookingResponses(c.env, user, items) });
+  return c.json({ data: await bookingResponses(c.env, items) });
 });
 
 export const adminBookingRoutes = new ApiRouter<AppBindings>('/admin/bookings');
@@ -101,11 +101,11 @@ adminBookingRoutes.use('*', requireAuth, requireAdmin);
 adminBookingRoutes.get('/', async (c) => {
   const query = adminBookingFilters.parse(c.req.query());
   const p = pagination(query);
-  const items = await bookingQuery(c.env)
+  const items = await bookingQuery(c.env, c.get('user'))
     .where(and(...bookingConditions(query)))
     .orderBy(desc(bookingRequests.createdAt)).limit(p.limit).offset(p.offset);
   return c.json({
-    data: await bookingResponses(c.env, c.get('user'), items, true),
+    data: await bookingResponses(c.env, items, true),
     meta: p,
   });
 });
@@ -114,7 +114,7 @@ adminBookingRoutes.get('/:bookingId/receipt', async (c) => {
   const { bookingId } = bookingIdParam.parse(c.req.param());
   const booking = await db(c.env.DB).query.bookingRequests.findFirst({ where: eq(bookingRequests.id, bookingId) });
   if (!booking) throw notFound('Booking request not found');
-  return c.redirect(await createPresignedDownload(c.env, booking.receiptKey, {
+  return c.redirect(await downloadSigner(c.env)(booking.receiptKey, {
     contentType: booking.receiptContentType,
     filename: booking.receiptFilename,
   }), 302);
@@ -144,7 +144,7 @@ adminBookingRoutes.patch('/:bookingId', async (c) => {
     if (!existing) throw notFound('Booking request not found');
     throw conflict('Only pending booking requests can be decided');
   }
-  const [response] = await bookingResponses(c.env, c.get('user'), await bookingQuery(c.env).where(eq(bookingRequests.id, bookingId)));
+  const [response] = await bookingResponses(c.env, await bookingQuery(c.env, c.get('user')).where(eq(bookingRequests.id, bookingId)));
   if (!response) throw notFound('Booking request not found');
   return c.json({ data: response });
 });

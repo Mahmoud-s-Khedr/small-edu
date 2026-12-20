@@ -1,3 +1,5 @@
+import worker from '../src/index';
+import lectureIndexes from '../drizzle/0009_lecture_order.sql?raw';
 import migration from '../drizzle/0000_initial.sql?raw';
 import identityMigration from '../drizzle/0001_ordinary_morbius.sql?raw';
 import deletionMigration from '../drizzle/0002_account_deletion.sql?raw';
@@ -11,7 +13,7 @@ import nullableVideoMigration from '../drizzle/0005_cloudy_true_believers.sql?ra
 import { processAccountDeletion, retryAccountDeletions, requestAccountDeletion } from '../src/lib/account-deletion';
 import { decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { env, SELF } from 'cloudflare:test';
+import { createExecutionContext, env, SELF } from 'cloudflare:test';
 import { verifyFirebaseIdToken } from '../src/middleware/auth';
 
 const userId = '11111111-1111-4111-8111-111111111111';
@@ -149,6 +151,7 @@ beforeAll(async () => {
   expect((await env.DB.prepare('PRAGMA foreign_key_check').all()).results).toEqual([]);
   await env.DB.prepare('INSERT INTO booking_requests (id, user_id, module_id, receipt_key, receipt_filename, receipt_content_type, receipt_size_bytes, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind('migration-linked', secondUserId, moduleId, 'migration-linked', 'receipt', 'application/pdf', 1, migrationTime, migrationTime).run();
+  await env.DB.batch(lectureIndexes.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
   await env.DB.batch(payerMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
   expect(await env.DB.prepare('SELECT payer_name, payer_email FROM booking_requests WHERE id = ?').bind('migration-linked').first())
     .toEqual({ payer_name: 'Other Student', payer_email: 'other@example.test' });
@@ -182,6 +185,114 @@ beforeEach(async () => {
 });
 
 describe('Medly API', () => {
+  it('accepts only bounded, authenticated telemetry and logs no account or device fields', async () => {
+    const path = '/api/v1/telemetry';
+    const loadId = crypto.randomUUID();
+    const screen = { kind: 'screen', loadId, screen: 'lectures', outcome: 'ok', durationMs: 500, requestCount: 9 };
+    const timing = { kind: 'request', loadId, screen: 'lectures', outcome: 'ok', durationMs: 180, operation: 'materials', status: 200 };
+    const context = { platform: 'android', appVersion: '1.2.3+45', network: 'wifi' };
+    const batch = { ...context, events: [screen, timing] };
+    const device = crypto.randomUUID();
+    expect((await request(path, { method: 'POST' })).status).toBe(401);
+    await env.DB.prepare('UPDATE app_settings SET enabled = 1').run();
+    await env.DB.prepare('UPDATE users SET device = ? WHERE id = ?').bind(device, userId).run();
+    const headers = { ...auth(userId), 'Content-Type': 'application/json', 'X-Device-ID': device };
+    const post = (body: string, extra = {}) => request(path, { method: 'POST', headers: { ...headers, ...extra }, body });
+    expect((await post(JSON.stringify(batch), { 'X-Device-ID': crypto.randomUUID() })).status).toBe(401);
+    expect((await post('{}', { 'Content-Type': 'text/plain' })).status).toBe(415);
+    expect((await post(' '.repeat(16385))).status).toBe(413);
+    expect((await post('{')).status).toBe(400);
+    for (const bad of [
+      { ...batch, userId }, { ...batch, events: [] }, { ...batch, events: Array(21).fill(screen) },
+      { ...batch, events: [screen, { ...timing, url: 'https://example.test' }] },
+      { ...batch, events: [{ ...screen, durationMs: -1 }] },
+    ]) expect((await post(JSON.stringify(bad))).status).toBe(422);
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {});
+    try {
+      const send = (success: boolean) => worker.fetch(new Request('https://medly.test' + path, {
+        method: 'POST', headers, body: JSON.stringify(batch),
+      }), { ...env, TELEMETRY_LIMIT: { limit: async () => ({ success }) } }, createExecutionContext());
+      expect((await send(false)).status).toBe(429);
+      expect(log).not.toHaveBeenCalled();
+      expect((await send(true)).status).toBe(204);
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toEqual(
+        batch.events.map((sample) => ({ event: 'mobile_performance', ...context, ...sample })),
+      );
+    } finally {
+      log.mockRestore();
+    }
+    expect((await post(JSON.stringify(batch))).status).toBe(204);
+  });
+
+  it('keeps student reads bounded for paid content, including a 50-question quiz', async () => {
+    const device = crypto.randomUUID();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE app_settings SET enabled = 1'),
+      env.DB.prepare('UPDATE users SET device = ? WHERE id = ?').bind(device, userId),
+      env.DB.prepare("INSERT INTO modules(id,title,number,academic_year,semester,price_cents,created_at,updated_at) VALUES (?,'Course','1','2026','Fall',100,1,1)").bind(moduleId),
+      env.DB.prepare("INSERT INTO lectures(id,module_id,title,subject,lecture_date,created_at,updated_at) VALUES (?,?,'Lesson','Math',1,1,1)").bind(lectureId, moduleId),
+      ...Array.from({ length: 50 }, (_, i) => env.DB.prepare('INSERT INTO mcqs(id,lecture_id,question_text,ordering,created_at,updated_at) VALUES (?,?,?,?,1,1)')
+        .bind(String(i), lectureId, 'Question ' + i, i)),
+      env.DB.prepare("INSERT INTO mcq_choices VALUES ('b','0','second',1,0),('a','0','first',0,1),('c','49','last',0,1)"),
+    ]);
+    const statements: string[] = [];
+    // Drizzle sometimes prepares a parameterless batch item twice. Count
+    // executions, including each statement actually submitted in a batch.
+    const originals = new WeakMap<D1PreparedStatement, { query: string; stmt: D1PreparedStatement }>();
+    function track(stmt: D1PreparedStatement, query: string): D1PreparedStatement {
+      const wrapped = new Proxy(stmt, {
+        get(target, key) {
+          if (key === 'bind') return (...args: unknown[]) => track(target.bind(...args), query);
+          const value = Reflect.get(target, key);
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]) => {
+            statements.push(query);
+            return value.apply(target, args);
+          };
+        },
+      });
+      originals.set(wrapped, { query, stmt });
+      return wrapped;
+    }
+    const DB = new Proxy(env.DB, {
+      get(target, key) {
+        if (key === 'prepare') return (query: string) => track(target.prepare(query), query);
+        if (key === 'batch') return (batch: D1PreparedStatement[]) => target.batch(batch.map((item) => {
+          const { query, stmt } = originals.get(item)!;
+          statements.push(query);
+          return stmt;
+        }));
+        return Reflect.get(target, key);
+      },
+    });
+    const get = async (path: string, budget: number) => {
+      statements.length = 0;
+      const response = await worker.fetch(new Request('https://medly.test/api/v1' + path, {
+        headers: { ...auth(userId), 'X-Device-ID': device },
+      }), { ...env, DB }, createExecutionContext());
+      expect(response.status, path).toBe(200);
+      expect(statements.filter((q) => q.includes('app_settings')), path).toHaveLength(1);
+      expect(statements.length, path).toBeLessThanOrEqual(budget);
+      return response;
+    };
+    await get('/bookings', 2);
+    await get('/modules', 3);
+    await get('/lectures', 3);
+    expect(await (await get('/lectures?academicYear=2025', 3)).json()).toMatchObject({ data: [], meta: { total: 0 } });
+    expect(await (await get('/lectures?semester=Fall&page=2', 3)).json()).toMatchObject({ data: [], meta: { total: 1 } });
+    await get('/modules/' + moduleId + '/lectures', 3);
+    const base = '/lectures/' + lectureId;
+    await get(base, 2);
+    expect(await (await get(base + '/materials', 2)).json()).toEqual({ data: [] });
+    await get(base + '/flashcards', 3);
+    expect(await (await get(base + '/flashcards/progress', 2)).json()).toEqual({ data: { total: 0, known: 0, hidden: 0 } });
+    const quiz = await (await get(base + '/mcqs', 4)).json<{ data: { choices: { id: string }[] }[] }>();
+    expect(quiz.data).toHaveLength(50);
+    expect(quiz.data[0]?.choices.map((item) => item.id)).toEqual(['a', 'b']);
+    expect(quiz.data[1]?.choices).toEqual([]);
+    expect(quiz.data[49]?.choices[0]?.id).toBe('c');
+  });
+
   it('manages payment methods and exposes the current list to students', async () => {
     const path = '/api/v1/payment-methods';
     expect(await (await request(path, { headers: auth(userId) })).json()).toEqual({ data: [] });
@@ -242,6 +353,7 @@ describe('Medly API', () => {
     expect(spec.status).toBe(200);
     const document = await spec.json() as { paths: Record<string, unknown>; components: { schemas: Record<string, unknown> } };
     expect(document.paths).toHaveProperty('/modules');
+    expect(document.paths['/telemetry']).toHaveProperty('post.responses.204');
     expect(document.paths).toHaveProperty('/faculties');
     expect(document.paths).toHaveProperty('/academic-years');
     expect(document.paths).toHaveProperty('/semesters');
@@ -1050,7 +1162,11 @@ describe('Medly API', () => {
     expect((await json(`/api/v1/flashcards/${cardId}/state`, 'PUT', { viewed: true }, userId)).status).toBe(200);
     expect(await env.DB.prepare('SELECT knowledge, hidden, viewed_at FROM user_flashcard_state WHERE user_id = ? AND flashcard_id = ?')
       .bind(userId, cardId).first()).toEqual({ knowledge: 'KNOWN', hidden: 1, viewed_at: expect.any(Number) });
-    expect((await request(`/api/v1/lectures/${lectureId}/flashcards`, { headers: auth(userId) })).status).toBe(200);
+    const deck = `/api/v1/lectures/${lectureId}/flashcards`;
+    expect(await (await request(deck, { headers: auth(userId) })).json()).toEqual({ data: [] });
+    expect((await request(`/api/v1/flashcards/${cardId}`, { headers: auth(userId) })).status).toBe(404);
+    expect(await (await request(deck + '/progress', { headers: auth(userId) })).json())
+      .toEqual({ data: { total: 1, known: 1, hidden: 1 } });
     const other = await request(`/api/v1/lectures/${lectureId}/flashcards`, { headers: auth(secondUserId) });
     expect((await other.json() as { data: unknown[] }).data).toHaveLength(1);
     expect((await env.DB.prepare('SELECT id FROM flashcards WHERE id = ?').bind(cardId).first())?.id).toBe(cardId);

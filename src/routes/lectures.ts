@@ -3,12 +3,12 @@ import { ApiRouter } from '../openapi';
 import { z } from 'zod';
 import { db } from '../db/client';
 import { flashcards, lectureMaterials, lectures, modules, uploads } from '../db/schema';
-import { requireModuleVideoAccess, withModuleAccessStatus } from '../lib/access';
+import { moduleAccessStatus, moduleFields } from '../lib/access';
 import { conflict, forbidden, notFound } from '../lib/errors';
 import { pagination, paginationQuery } from '../lib/pagination';
 import { lectureIdParam, lecturePatch } from '../lib/validation';
 import { deletePrivateObjects } from '../lib/storage';
-import { createPresignedDownload } from '../lib/presigned-uploads';
+import { downloadSigner } from '../lib/presigned-uploads';
 import { requireAdmin, requireAuth } from '../middleware/auth';
 import type { AppBindings } from '../types';
 
@@ -24,11 +24,11 @@ const listFilters = paginationQuery.extend({
 export const lectureRoutes = new ApiRouter<AppBindings>('/lectures');
 lectureRoutes.use('*', requireAuth);
 
-async function materialResponse(env: Env, material: typeof lectureMaterials.$inferSelect) {
+async function materialResponse(sign: ReturnType<typeof downloadSigner>, material: typeof lectureMaterials.$inferSelect) {
   const { objectKey, ...publicMaterial } = material;
   return {
     ...publicMaterial,
-    downloadUrl: await createPresignedDownload(env, objectKey, {
+    downloadUrl: await sign(objectKey, {
       contentType: material.contentType,
       filename: material.originalFilename,
     }),
@@ -47,14 +47,17 @@ lectureRoutes.get('/', async (c) => {
   if (query.to) filters.push(lte(lectures.lectureDate, query.to));
   const where = filters.length ? and(...filters) : undefined;
   const database = db(c.env.DB);
+  // The non-null module foreign key guarantees one joined row per lecture.
+  const countLectures = database.select({ total: count() }).from(lectures);
+  const total = query.academicYear || query.semester
+    ? countLectures.innerJoin(modules, eq(lectures.moduleId, modules.id))
+    : countLectures;
   const [items, totalRow] = await Promise.all([
-    database.select({ lecture: lectures, module: modules }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
+    database.select({ lecture: lectures, module: moduleFields(c.get('user')) }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
       .where(where).orderBy(desc(lectures.lectureDate)).limit(p.limit).offset(p.offset),
-    database.select({ total: count() }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id)).where(where).get(),
+    total.where(where).get(),
   ]);
-  const moduleDtos = await withModuleAccessStatus(c.env, c.get('user'), items.map((item) => item.module));
-  return c.json({ data: items.map(({ lecture }, index) => {
-    const module = moduleDtos[index]!;
+  return c.json({ data: items.map(({ lecture, module }) => {
     const canWatch = module.access_status === 'approved' || module.access_status === 'full_access';
     return { ...lecture, videoUrl: canWatch ? lecture.videoUrl : null, videoLocked: !canWatch, academicYear: module.academicYear, semester: module.semester, module };
   }), meta: { ...p, total: totalRow?.total ?? 0 } });
@@ -62,11 +65,11 @@ lectureRoutes.get('/', async (c) => {
 
 lectureRoutes.get('/:lectureId', async (c) => {
   const { lectureId } = lectureIdParam.parse(c.req.param());
-  const row = await db(c.env.DB).select({ lecture: lectures, module: modules }).from(lectures)
+  const row = await db(c.env.DB).select({ lecture: lectures, module: moduleFields(c.get('user')) }).from(lectures)
     .innerJoin(modules, eq(lectures.moduleId, modules.id)).where(eq(lectures.id, lectureId)).get();
   if (!row) throw notFound('Lecture not found');
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [row.module]);
-  const canWatch = module!.access_status === 'approved' || module!.access_status === 'full_access';
+  const { module } = row;
+  const canWatch = module.access_status === 'approved' || module.access_status === 'full_access';
   return c.json({ data: { ...row.lecture, videoUrl: canWatch ? row.lecture.videoUrl : null, videoLocked: !canWatch, module } });
 });
 
@@ -80,7 +83,7 @@ lectureRoutes.patch('/:lectureId', requireAdmin, async (c) => {
   await database.update(lectures).set({ ...input, updatedAt }).where(eq(lectures.id, lectureId));
   const moduleRow = await database.query.modules.findFirst({ where: eq(modules.id, existing.moduleId) });
   if (!moduleRow) throw notFound('Module not found');
-  const [module] = await withModuleAccessStatus(c.env, c.get('user'), [moduleRow]);
+  const module = { ...moduleRow, access_status: 'full_access' };
   return c.json({ data: { ...existing, ...input, updatedAt, module } });
 });
 
@@ -102,10 +105,12 @@ lectureRoutes.delete('/:lectureId', requireAdmin, async (c) => {
 
 lectureRoutes.get('/:lectureId/materials', async (c) => {
   const { lectureId } = lectureIdParam.parse(c.req.param());
-  const database = db(c.env.DB);
-  if (!await database.query.lectures.findFirst({ where: eq(lectures.id, lectureId) })) throw notFound('Lecture not found');
-  const items = await database.select().from(lectureMaterials).where(eq(lectureMaterials.lectureId, lectureId));
-  return c.json({ data: await Promise.all(items.map((material) => materialResponse(c.env, material))) });
+  const rows = await db(c.env.DB).select({ id: lectures.id, material: lectureMaterials })
+    .from(lectures).leftJoin(lectureMaterials, eq(lectureMaterials.lectureId, lectures.id))
+    .where(eq(lectures.id, lectureId));
+  if (!rows.length) throw notFound('Lecture not found');
+  const sign = downloadSigner(c.env);
+  return c.json({ data: await Promise.all(rows.flatMap(({ material }) => material ? [materialResponse(sign, material)] : [])) });
 });
 
 lectureRoutes.post('/:lectureId/materials', requireAdmin, async (c) => {
@@ -132,14 +137,18 @@ lectureRoutes.post('/:lectureId/materials', requireAdmin, async (c) => {
     throw error;
   }
   await database.update(uploads).set({ attachedAt: now }).where(eq(uploads.objectKey, upload.objectKey));
-  return c.json({ data: await materialResponse(c.env, item) }, 201);
+  return c.json({ data: await materialResponse(downloadSigner(c.env), item) }, 201);
 });
 
 lectureRoutes.get('/:lectureId/video', async (c) => {
   const { lectureId } = lectureIdParam.parse(c.req.param());
-  const lecture = await db(c.env.DB).query.lectures.findFirst({ where: eq(lectures.id, lectureId) });
+  const lecture = await db(c.env.DB).select({
+    videoUrl: lectures.videoUrl, access: moduleAccessStatus(c.get('user')),
+  }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id)).where(eq(lectures.id, lectureId)).get();
   if (!lecture) throw notFound('Lecture not found');
-  await requireModuleVideoAccess(c.env, c.get('user'), lecture.moduleId);
+  if (lecture.access !== 'approved' && lecture.access !== 'full_access') {
+    throw forbidden('This module video requires accepted module access');
+  }
   return c.json({ data: { videoUrl: lecture.videoUrl } });
 });
 
@@ -150,7 +159,7 @@ lectureRoutes.get('/:lectureId/materials/:materialId/download', async (c) => {
     where: and(eq(lectureMaterials.id, materialId), eq(lectureMaterials.lectureId, lectureId)),
   });
   if (!material) throw notFound('Material not found');
-  return c.redirect(await createPresignedDownload(c.env, material.objectKey, {
+  return c.redirect(await downloadSigner(c.env)(material.objectKey, {
     contentType: material.contentType,
     filename: material.originalFilename,
   }), 302);
@@ -167,7 +176,7 @@ lectureRoutes.patch('/:lectureId/materials/:materialId', requireAdmin, async (c)
   if (!material) throw notFound('Material not found');
   const updatedAt = new Date();
   await database.update(lectureMaterials).set({ originalFilename, updatedAt }).where(eq(lectureMaterials.id, materialId));
-  return c.json({ data: await materialResponse(c.env, { ...material, originalFilename, updatedAt }) });
+  return c.json({ data: await materialResponse(downloadSigner(c.env), { ...material, originalFilename, updatedAt }) });
 });
 
 lectureRoutes.delete('/:lectureId/materials/:materialId', requireAdmin, async (c) => {

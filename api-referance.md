@@ -1,5 +1,7 @@
 # Medly API reference
 
+See [mobile performance telemetry](docs/integration/telemetry.md) for the optional authenticated `POST /telemetry` endpoint.
+
 Development base URL: `https://medly-api.mahmoud-s-khedr-2.workers.dev/api/v1`
 
 Local base URL: `http://localhost:8787/api/v1`

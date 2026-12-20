@@ -21,6 +21,9 @@
       "bucket_name": "medly-storage"
     }
   ],
+  "ratelimits": [
+    { "name": "TELEMETRY_LIMIT", "namespace_id": "726401", "simple": { "limit": 12, "period": 60 } }
+  ],
   "observability": {
     "enabled": true,
     "head_sampling_rate": 1,

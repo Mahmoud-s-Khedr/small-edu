@@ -72,6 +72,8 @@ export const lectures = sqliteTable('lectures', {
   videoUrl: text('video_url'),
   ...timestamps,
 }, (table) => [
+  index('lectures_date_idx').on(sql`${table.lectureDate} DESC`),
+  index('lectures_module_date_idx').on(table.moduleId, sql`${table.lectureDate} DESC`),
   index('lectures_module_idx').on(table.moduleId),
   index('lectures_subject_date_idx').on(table.subject, table.lectureDate),
 ]);
