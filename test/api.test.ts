@@ -648,6 +648,9 @@ describe('Medly API', () => {
   });
 
   it('lists distinct academic years, semesters, and subjects for catalogue filters', async () => {
+    const subjects = () => request('/api/v1/subjects', { headers: auth(userId) });
+    expect((await request('/api/v1/subjects')).status).toBe(401);
+    expect(await (await subjects()).json()).toEqual({ data: [] });
     const now = Date.now();
     const otherModuleId = '88888888-8888-4888-8888-888888888888';
     const otherLectureId = '99999999-9999-4999-8999-999999999999';
@@ -665,6 +668,7 @@ describe('Medly API', () => {
     ]);
 
     expect((await request('/api/v1/academic-years')).status).toBe(401);
+    expect(await (await subjects()).json()).toEqual({ data: ['Anatomy', 'Physiology'] });
     expect(await (await request('/api/v1/academic-years', { headers: auth(userId) })).json())
       .toEqual({ data: ['2026', '2025'] });
     expect(await (await request('/api/v1/semesters?academicYear=2026', { headers: auth(userId) })).json())

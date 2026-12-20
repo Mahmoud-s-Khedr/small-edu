@@ -62,6 +62,20 @@ catalogRoutes.get('/semesters', async (c) => {
 
 catalogRoutes.get('/subjects', async (c) => {
   const query = subjectQuery.parse(c.req.query());
+  if (!query.facultyName && !query.moduleId && !query.academicYear && !query.semester) {
+    // Seek to the next distinct value in lectures_subject_date_idx, skipping
+    // duplicate lectures. The module foreign key makes the unfiltered join redundant.
+    const { results } = await c.env.DB.prepare(`
+      WITH RECURSIVE subjects(subject) AS (
+        SELECT min(subject) FROM lectures
+        UNION ALL
+        SELECT (SELECT min(l.subject) FROM lectures l WHERE l.subject > s.subject)
+        FROM subjects s WHERE s.subject IS NOT NULL
+      )
+      SELECT subject FROM subjects WHERE subject IS NOT NULL ORDER BY subject
+    `).all<{ subject: string }>();
+    return c.json({ data: results.map(({ subject }) => subject) });
+  }
   const filters: SQL[] = [];
   if (query.facultyName) filters.push(eq(modules.facultyName, query.facultyName));
   if (query.moduleId) filters.push(eq(lectures.moduleId, query.moduleId));
