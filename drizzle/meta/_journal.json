@@ -85,6 +85,20 @@
       "when": 1798006292986,
       "tag": "0011_lecture_counts",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1798011795537,
+      "tag": "0012_booking_and_module_order_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798011910448,
+      "tag": "0013_lecture_subject_index_and_cleanup",
+      "breakpoints": true
     }
   ]
 }

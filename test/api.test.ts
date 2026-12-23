@@ -2,6 +2,9 @@ import worker from '../src/index';
 import lectureIndexes from '../drizzle/0009_lecture_order.sql?raw';
 import appVersionMigration from '../drizzle/0010_app_version.sql?raw';
 import lectureCountsMigration from '../drizzle/0011_lecture_counts.sql?raw';
+import orderIndexesMigration from '../drizzle/0012_booking_and_module_order_indexes.sql?raw';
+import lectureSubjectIndexMigration from '../drizzle/0013_lecture_subject_index_and_cleanup.sql?raw';
+import { invalidateFacultiesCache } from '../src/lib/cache';
 import migration from '../drizzle/0000_initial.sql?raw';
 import identityMigration from '../drizzle/0001_ordinary_morbius.sql?raw';
 import deletionMigration from '../drizzle/0002_account_deletion.sql?raw';
@@ -172,6 +175,17 @@ beforeAll(async () => {
   await env.DB.batch(lectureCountsMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
   expect(await env.DB.prepare('SELECT flashcards_count, mcqs_count FROM lectures WHERE id = ?').bind(lectureId).first())
     .toEqual({ flashcards_count: 1, mcqs_count: 1 });
+  await env.DB.batch(orderIndexesMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
+  await env.DB.batch(lectureSubjectIndexMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
+  const indexNames = (await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all<{ name: string }>()).results
+    .map(({ name }) => name);
+  expect(indexNames).toEqual(expect.arrayContaining([
+    'bookings_created_at_idx',
+    'modules_created_at_idx',
+    'lectures_module_subject_idx',
+  ]));
+  expect(indexNames).not.toContain('lectures_module_idx');
+  expect(indexNames).not.toContain('mcq_choices_question_idx');
 
 });
 
@@ -186,6 +200,7 @@ beforeEach(async () => {
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE app_settings SET enabled = 0 WHERE key = 'DEVICE_RESTRICTION_ENABLED'").run();
   await env.DB.prepare("DELETE FROM app_settings WHERE key = 'APP_VERSION'").run();
+  await invalidateFacultiesCache();
   await seed();
   authTokens = new Map(await Promise.all([...seedSubjects.entries()].map(async ([id, subject]) => [
     id,

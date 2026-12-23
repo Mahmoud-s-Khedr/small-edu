@@ -7,6 +7,7 @@ import { conflict, notFound } from '../lib/errors';
 import { pagination, paginationQuery } from '../lib/pagination';
 import { facultyNameInput, lectureInput, lecturePatch, moduleIdParam, moduleInput, modulePatch } from '../lib/validation';
 import { moduleFields } from '../lib/access';
+import { invalidateFacultiesCache } from '../lib/cache';
 import { deletePrivateObjects } from '../lib/storage';
 import { requireAdmin, requireAuth } from '../middleware/auth';
 import type { AppBindings } from '../types';
@@ -60,6 +61,7 @@ moduleRoutes.post('/', requireAdmin, async (c) => {
   } catch (error) {
     handleWriteError(error);
   }
+  await invalidateFacultiesCache();
   return c.json({ data: { ...item, access_status: 'full_access' } }, 201);
 });
 
@@ -81,6 +83,7 @@ moduleRoutes.patch('/:moduleId', requireAdmin, async (c) => {
   } catch (error) {
     handleWriteError(error);
   }
+  await invalidateFacultiesCache();
   const module = { ...existing, ...input, updatedAt: new Date(), access_status: 'full_access' };
   return c.json({ data: module });
 });
@@ -96,6 +99,7 @@ moduleRoutes.delete('/:moduleId', requireAdmin, async (c) => {
   ]);
   const result = await database.delete(modules).where(eq(modules.id, moduleId)).returning({ id: modules.id });
   if (!result[0]) throw notFound('Module not found');
+  await invalidateFacultiesCache();
   await deletePrivateObjects(c.env.STORAGE, [
     ...materialRows.map((material) => material.objectKey),
     ...cardRows.flatMap((card) => [card.frontImageKey, card.backImageKey]),

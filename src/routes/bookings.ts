@@ -101,9 +101,33 @@ adminBookingRoutes.use('*', requireAuth, requireAdmin);
 adminBookingRoutes.get('/', async (c) => {
   const query = adminBookingFilters.parse(c.req.query());
   const p = pagination(query);
-  const items = await bookingQuery(c.env, c.get('user'))
+  const database = db(c.env.DB);
+  const page = database.select().from(bookingRequests)
     .where(and(...bookingConditions(query)))
-    .orderBy(desc(bookingRequests.createdAt)).limit(p.limit).offset(p.offset);
+    .orderBy(desc(bookingRequests.createdAt))
+    .limit(p.limit).offset(p.offset)
+    .as('booking_page');
+  const items = await database.select({
+    booking: {
+      id: page.id,
+      userId: page.userId,
+      payerName: page.payerName,
+      payerEmail: page.payerEmail,
+      moduleId: page.moduleId,
+      receiptKey: page.receiptKey,
+      receiptFilename: page.receiptFilename,
+      receiptContentType: page.receiptContentType,
+      receiptSizeBytes: page.receiptSizeBytes,
+      status: page.status,
+      createdAt: page.createdAt,
+      updatedAt: page.updatedAt,
+    },
+    user: { id: users.id, name: users.name, email: users.email, role: users.role },
+    module: moduleFields(c.get('user')),
+  }).from(page)
+    .leftJoin(users, eq(page.userId, users.id))
+    .innerJoin(modules, eq(page.moduleId, modules.id))
+    .orderBy(desc(page.createdAt));
   return c.json({
     data: await bookingResponses(c.env, items, true),
     meta: p,

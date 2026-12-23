@@ -1,8 +1,9 @@
-import { and, asc, countDistinct, desc, eq, ne, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client';
 import { lectures, modules } from '../db/schema';
 import { ApiRouter } from '../openapi';
+import { getCachedFaculties } from '../lib/cache';
 import { facultyNameInput } from '../lib/validation';
 import { pagination, paginationQuery } from '../lib/pagination';
 import { requireAuth } from '../middleware/auth';
@@ -30,15 +31,11 @@ catalogRoutes.use('*', requireAuth);
 
 catalogRoutes.get('/faculties', async (c) => {
   const p = pagination(paginationQuery.parse(c.req.query()));
-  const database = db(c.env.DB);
-  // Older modules remain unassigned until an admin supplies their faculty name.
-  const where = ne(modules.facultyName, '');
-  const [items, totalRow] = await Promise.all([
-    database.selectDistinct({ facultyName: modules.facultyName }).from(modules).where(where)
-      .orderBy(asc(modules.facultyName)).limit(p.limit).offset(p.offset),
-    database.select({ total: countDistinct(modules.facultyName) }).from(modules).where(where).get(),
-  ]);
-  return c.json({ data: items.map(({ facultyName }) => facultyName), meta: { ...p, total: totalRow?.total ?? 0 } });
+  const faculties = await getCachedFaculties(c.env.DB);
+  return c.json({
+    data: faculties.slice(p.offset, p.offset + p.limit),
+    meta: { ...p, total: faculties.length },
+  });
 });
 
 catalogRoutes.get('/academic-years', async (c) => {

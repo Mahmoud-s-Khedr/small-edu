@@ -59,6 +59,7 @@ export const modules = sqliteTable('modules', {
 }, (table) => [
   uniqueIndex('modules_faculty_year_semester_number_unique').on(table.facultyName, table.academicYear, table.semester, table.number),
   index('modules_filter_idx').on(table.academicYear, table.semester, table.number),
+  index('modules_created_at_idx').on(table.createdAt),
   check('modules_price_nonnegative', sql`${table.priceCents} >= 0`),
 ]);
 
@@ -76,7 +77,7 @@ export const lectures = sqliteTable('lectures', {
 }, (table) => [
   index('lectures_date_idx').on(sql`${table.lectureDate} DESC`),
   index('lectures_module_date_idx').on(table.moduleId, sql`${table.lectureDate} DESC`),
-  index('lectures_module_idx').on(table.moduleId),
+  index('lectures_module_subject_idx').on(table.moduleId, table.subject),
   index('lectures_subject_date_idx').on(table.subject, table.lectureDate),
 ]);
 
@@ -120,6 +121,7 @@ export const bookingRequests = sqliteTable('booking_requests', {
   ...timestamps,
 }, (table) => [
   index('bookings_admin_list_idx').on(table.status, table.createdAt),
+  index('bookings_created_at_idx').on(table.createdAt),
   uniqueIndex('bookings_one_active_per_user_module').on(table.userId, table.moduleId)
     .where(sql`${table.status} IN ('PENDING', 'ACCEPTED')`),
   check('booking_status_check', sql`${table.status} IN ('PENDING', 'ACCEPTED', 'REJECTED')`),
@@ -173,7 +175,6 @@ export const mcqChoices = sqliteTable('mcq_choices', {
   ordering: integer('ordering').notNull(),
   isCorrect: integer('is_correct', { mode: 'boolean' }).notNull(),
 }, (table) => [
-  index('mcq_choices_question_idx').on(table.mcqId, table.ordering),
   uniqueIndex('mcq_choice_order_unique').on(table.mcqId, table.ordering),
 ]);
 
