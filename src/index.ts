@@ -15,7 +15,7 @@ import { paymentMethodRoutes } from './routes/payment-methods';
 import { uploadRoutes } from './routes/uploads';
 import { adminUserRoutes } from './routes/users';
 import { catalogRoutes } from './routes/catalog';
-import { adminSettingsRoutes } from './routes/settings';
+import { adminSettingsRoutes, appVersionRoutes } from './routes/settings';
 import { errorHandler } from './middleware/error';
 import type { AppBindings } from './types';
 
@@ -38,6 +38,7 @@ api.doc31('/openapi', {
 });
 app.get('/api/v1/docs', swaggerUI({ url: '/api/v1/openapi' }));
 api.route('/health', healthRoutes);
+api.route('/app-version', appVersionRoutes);
 api.route('/auth', authRoutes);
 api.route('/me', meRoutes);
 api.route('/telemetry', telemetryRoutes);

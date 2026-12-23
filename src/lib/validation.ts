@@ -24,6 +24,10 @@ export const profileUpdateInput = z.object({
   name: z.string().trim().min(1).max(100),
 });
 
+export const appVersionInput = z.object({
+  version: z.string().trim().min(1).max(64),
+}).strict();
+
 export const facultyNameInput = z.string().trim().min(1).max(256);
 
 export const moduleInput = z.object({

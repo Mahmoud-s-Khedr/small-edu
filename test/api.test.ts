@@ -1,5 +1,6 @@
 import worker from '../src/index';
 import lectureIndexes from '../drizzle/0009_lecture_order.sql?raw';
+import appVersionMigration from '../drizzle/0010_app_version.sql?raw';
 import migration from '../drizzle/0000_initial.sql?raw';
 import identityMigration from '../drizzle/0001_ordinary_morbius.sql?raw';
 import deletionMigration from '../drizzle/0002_account_deletion.sql?raw';
@@ -164,6 +165,9 @@ beforeAll(async () => {
   await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(secondUserId).run();
   expect(await env.DB.prepare('SELECT user_id, payer_name, payer_email FROM booking_requests WHERE id = ?').bind('old-worker-booking').first())
     .toEqual({ user_id: null, payer_name: 'Other Student', payer_email: 'other@example.test' });
+  await env.DB.batch(appVersionMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
+  expect(await env.DB.prepare("SELECT enabled, value FROM app_settings WHERE key = 'DEVICE_RESTRICTION_ENABLED'").first())
+    .toEqual({ enabled: 0, value: null });
 
 });
 
@@ -177,6 +181,7 @@ beforeEach(async () => {
     'payment_methods', 'account_deletion_jobs', 'user_flashcard_state', 'mcq_choices', 'mcqs', 'flashcards', 'lecture_materials', 'uploads', 'module_access', 'booking_requests', 'lectures', 'modules', 'users',
   ].map((table) => env.DB.prepare(`DELETE FROM ${table}`)));
   await env.DB.prepare("UPDATE app_settings SET enabled = 0 WHERE key = 'DEVICE_RESTRICTION_ENABLED'").run();
+  await env.DB.prepare("DELETE FROM app_settings WHERE key = 'APP_VERSION'").run();
   await seed();
   authTokens = new Map(await Promise.all([...seedSubjects.entries()].map(async ([id, subject]) => [
     id,
@@ -1601,5 +1606,38 @@ describe('optional student device restriction', () => {
       'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization,x-device-id' } });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('Access-Control-Allow-Headers')?.toLowerCase()).toContain('x-device-id');
+  });
+});
+
+describe('mobile app version', () => {
+  const getPath = '/api/v1/app-version';
+  const setPath = '/api/v1/admin/settings/app-version';
+
+  it('serves the configured app version publicly and restricts updates to super admins', async () => {
+    const initial = await request(getPath);
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toEqual({ data: { version: null } });
+
+    expect((await request(setPath, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: '1.2.0' }) })).status).toBe(401);
+    expect((await json(setPath, 'PUT', { version: '1.2.0' }, userId)).status).toBe(403);
+    expect((await json(setPath, 'PUT', { version: '1.2.0' }, adminId)).status).toBe(403);
+
+    for (const invalid of [{}, { version: '' }, { version: '   ' }, { version: 'a'.repeat(65) }, { version: 123 }, { version: '1.2.0', extra: true }]) {
+      expect((await json(setPath, 'PUT', invalid, superAdminId)).status).toBe(422);
+    }
+
+    const first = await json(setPath, 'PUT', { version: '1.2.0' }, superAdminId);
+    expect(first.status).toBe(200);
+    expect(await first.json()).toEqual({ data: { version: '1.2.0' } });
+    expect(await (await request(getPath)).json()).toEqual({ data: { version: '1.2.0' } });
+
+    // Public GET remains accessible even when device restriction is enabled.
+    expect((await json('/api/v1/admin/settings/device-restriction', 'PATCH', { DEVICE_RESTRICTION_ENABLED: true }, superAdminId)).status).toBe(200);
+    const second = await json(setPath, 'PUT', { version: ' v2.0-beta ' }, superAdminId);
+    expect(second.status).toBe(200);
+    expect(await second.json()).toEqual({ data: { version: 'v2.0-beta' } });
+    expect(await (await request(getPath)).json()).toEqual({ data: { version: 'v2.0-beta' } });
+    expect(await (await request('/api/v1/admin/settings/device-restriction', { headers: auth(adminId) })).json())
+      .toEqual({ data: { DEVICE_RESTRICTION_ENABLED: true } });
   });
 });

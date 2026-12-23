@@ -937,3 +937,12 @@ true, only `USER` accounts need a registered UUID v4 in `X-Device-ID`.
 
 See the [device registration guide](docs/integration/device-registration-update.md)
 for client integration, errors, and rollout.
+
+## Mobile app force update (app version)
+
+`APP_VERSION` is stored in D1 (`app_settings.value`) and defaults to `null` until set.
+
+| Method | Path (under `/api/v1`) | Access |
+| --- | --- | --- |
+| GET | `/app-version` | Public (no auth or `X-Device-ID` required); returns `{ "data": { "version": "1.2.0" } }` (or `null` when unset) |
+| PUT | `/admin/settings/app-version` | Super admin only; body: `{ "version": "1.2.0" }` (non-empty string, max 64 chars) |

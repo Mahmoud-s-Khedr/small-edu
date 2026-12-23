@@ -175,9 +175,10 @@ export const mcqChoices = sqliteTable('mcq_choices', {
   uniqueIndex('mcq_choice_order_unique').on(table.mcqId, table.ordering),
 ]);
 
-// Runtime flags are read directly from D1; missing flags default to disabled.
+// Runtime settings are read directly from D1; missing boolean flags default to disabled.
 export const appSettings = sqliteTable('app_settings', {
   key: text('key').primaryKey(),
   enabled: integer('enabled', { mode: 'boolean' }).notNull().default(false),
+  value: text('value'),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => [check('app_settings_enabled_check', sql`${table.enabled} IN (0, 1)`)]);

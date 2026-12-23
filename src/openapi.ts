@@ -4,7 +4,7 @@ import type { Env } from 'hono';
 import { adminBookingFilters, bookingFilters } from './lib/booking-filters';
 import { paginationQuery } from './lib/pagination';
 import {
-  authSessionInput, facultyNameInput, flashcardIdParam, flashcardInput, flashcardPatch, lectureIdParam, lectureInput,
+  appVersionInput, authSessionInput, facultyNameInput, flashcardIdParam, flashcardInput, flashcardPatch, lectureIdParam, lectureInput,
   lecturePatch, mcqIdParam, mcqInput, mcqPatch, moduleIdParam, moduleInput,
   modulePatch, profileUpdateInput,
   paymentMethodIdParam, paymentMethodInput, paymentMethodPatch,
@@ -123,12 +123,14 @@ add({
   },
 });
 add({ method: 'get', path: '/health', tags: ['System'], summary: 'Health check', responses: { 200: { description: 'Worker is healthy', content: { 'application/json': { schema: envelope(z.object({ status: z.literal('ok') })) } } } } });
+add({ method: 'get', path: '/app-version', tags: ['System'], summary: 'Get the required mobile app version for force update checks', responses: { 200: { description: 'Current configured app version (null if unset)', content: { 'application/json': { schema: envelope(z.object({ version: z.string().nullable() })) } } } } });
 secured('post', '/auth/session', ['Authentication'], 'Create or link the authenticated Firebase user', envelope(z.object({ user, created: z.boolean(), email_verified: z.literal(true) })), { body: { required: false, content: { 'application/json': { schema: authSessionInput.openapi('SessionInput') } } } });
 noContent('post', '/auth/logout', ['Authentication'], 'Release the matching student device before Firebase sign-out');
 noContent('post', '/admin/users/{userId}/reset-device', ['Admin'], 'Reset a USER device (admin)', { params: z.object({ userId: uuid }) });
 const deviceSetting = z.object({ DEVICE_RESTRICTION_ENABLED: z.boolean() }).strict();
 secured('get', '/admin/settings/device-restriction', ['Admin'], 'Read device restriction setting (admin)', envelope(deviceSetting));
 secured('patch', '/admin/settings/device-restriction', ['Admin'], 'Enable or disable student device restriction (admin)', envelope(deviceSetting), { body: { content: { 'application/json': { schema: deviceSetting } } } });
+secured('put', '/admin/settings/app-version', ['Admin'], 'Set the required mobile app version (super admin)', envelope(z.object({ version: z.string() })), { body: { content: { 'application/json': { schema: appVersionInput } } } });
 secured('get', '/me', ['Authentication'], 'Get the current local user', envelope(user));
 secured('patch', '/me', ['Authentication'], 'Update the current user’s display name', envelope(user), { body: { content: { 'application/json': { schema: profileUpdateInput.openapi('ProfileUpdateInput') } } } });
 
