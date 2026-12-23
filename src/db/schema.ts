@@ -70,6 +70,8 @@ export const lectures = sqliteTable('lectures', {
   subject: text('subject').notNull(),
   lectureDate: integer('lecture_date', { mode: 'timestamp_ms' }).notNull(),
   videoUrl: text('video_url'),
+  flashcardsCount: integer('flashcards_count').notNull().default(0),
+  mcqsCount: integer('mcqs_count').notNull().default(0),
   ...timestamps,
 }, (table) => [
   index('lectures_date_idx').on(sql`${table.lectureDate} DESC`),

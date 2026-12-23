@@ -1,6 +1,7 @@
 import worker from '../src/index';
 import lectureIndexes from '../drizzle/0009_lecture_order.sql?raw';
 import appVersionMigration from '../drizzle/0010_app_version.sql?raw';
+import lectureCountsMigration from '../drizzle/0011_lecture_counts.sql?raw';
 import migration from '../drizzle/0000_initial.sql?raw';
 import identityMigration from '../drizzle/0001_ordinary_morbius.sql?raw';
 import deletionMigration from '../drizzle/0002_account_deletion.sql?raw';
@@ -168,6 +169,9 @@ beforeAll(async () => {
   await env.DB.batch(appVersionMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
   expect(await env.DB.prepare("SELECT enabled, value FROM app_settings WHERE key = 'DEVICE_RESTRICTION_ENABLED'").first())
     .toEqual({ enabled: 0, value: null });
+  await env.DB.batch(lectureCountsMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
+  expect(await env.DB.prepare('SELECT flashcards_count, mcqs_count FROM lectures WHERE id = ?').bind(lectureId).first())
+    .toEqual({ flashcards_count: 1, mcqs_count: 1 });
 
 });
 
@@ -1006,6 +1010,58 @@ describe('Medly API', () => {
     const card = await cardResponse.json() as { data: { id: string } };
     const state = await read(await json(`/api/v1/flashcards/${card.data.id}/state`, 'PUT', { knowledge: 'KNOWN' }, userId));
     expect(state).toMatchObject({ user: { id: userId, name: 'Student' }, knowledge: 'KNOWN' });
+  });
+
+  it('tracks denormalized flashcard and MCQ counts on lecture responses', async () => {
+    const now = Date.now();
+    await env.DB.prepare('INSERT INTO modules (id, title, number, academic_year, semester, price_cents, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(moduleId, 'Counts module', '11', '2026', 'Fall', 0, now, now).run();
+    const createdRes = await json(`/api/v1/modules/${moduleId}/lectures`, 'POST', {
+      title: 'Counts lecture', subject: 'Physiology', lectureDate: new Date(now).toISOString(),
+    });
+    expect(createdRes.status).toBe(201);
+    const created = await createdRes.json() as { data: { id: string; flashcardsCount: number; mcqsCount: number } };
+    expect(created.data).toMatchObject({ flashcardsCount: 0, mcqsCount: 0 });
+    const id = created.data.id;
+
+    const expectCounts = async (flashcardsCount: number, mcqsCount: number) => {
+      for (const path of [`/modules/${moduleId}/lectures`, `/lectures/${id}`, '/lectures']) {
+        const res = await request(`/api/v1${path}`, { headers: auth(userId) });
+        expect(res.status).toBe(200);
+        const body = await res.json() as { data: Record<string, unknown> | Array<Record<string, unknown>> };
+        const lecture = Array.isArray(body.data) ? body.data[0] : body.data;
+        expect(lecture).toMatchObject({ id, flashcardsCount, mcqsCount });
+      }
+    };
+
+    await expectCounts(0, 0);
+
+    const card1Res = await json(`/api/v1/lectures/${id}/flashcards`, 'POST', { frontText: 'F1', backText: 'B1' });
+    expect(card1Res.status).toBe(201);
+    const card1 = await card1Res.json() as { data: { id: string } };
+    expect((await json(`/api/v1/lectures/${id}/flashcards`, 'POST', { frontText: 'F2', backText: 'B2' })).status).toBe(201);
+    const mcq1Res = await json(`/api/v1/lectures/${id}/mcqs`, 'POST', {
+      questionText: 'Q1?', ordering: 0, choices: [
+        { text: 'A', isCorrect: true }, { text: 'B', isCorrect: false },
+        { text: 'C', isCorrect: false }, { text: 'D', isCorrect: false },
+      ],
+    });
+    expect(mcq1Res.status).toBe(201);
+    const mcq1 = await mcq1Res.json() as { data: { id: string } };
+
+    await expectCounts(2, 1);
+
+    const patched = await json(`/api/v1/lectures/${id}`, 'PATCH', { title: 'Counts lecture updated' });
+    expect(patched.status).toBe(200);
+    expect(await patched.json()).toMatchObject({ data: { id, flashcardsCount: 2, mcqsCount: 1 } });
+
+    // Hiding a card for a student does not alter the lecture's total flashcard count.
+    expect((await json(`/api/v1/flashcards/${card1.data.id}/state`, 'PUT', { hidden: true }, userId)).status).toBe(200);
+    await expectCounts(2, 1);
+
+    expect((await request(`/api/v1/flashcards/${card1.data.id}`, { method: 'DELETE', headers: auth(adminId) })).status).toBe(204);
+    expect((await request(`/api/v1/mcqs/${mcq1.data.id}`, { method: 'DELETE', headers: auth(adminId) })).status).toBe(204);
+    await expectCounts(1, 0);
   });
 
   it('filters both booking lists by status and creation date before admin pagination', async () => {

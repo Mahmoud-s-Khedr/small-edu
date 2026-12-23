@@ -78,6 +78,13 @@
       "when": 1797996669725,
       "tag": "0010_app_version",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1798006292986,
+      "tag": "0011_lecture_counts",
+      "breakpoints": true
     }
   ]
 }

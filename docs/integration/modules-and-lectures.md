@@ -28,6 +28,8 @@ type Lecture = {
   subject: string;
   lectureDate: string;
   videoUrl: string | null;
+  flashcardsCount: number;
+  mcqsCount: number;
   createdAt: string;
   updatedAt: string;
 };
