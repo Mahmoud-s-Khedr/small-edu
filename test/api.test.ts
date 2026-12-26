@@ -829,6 +829,17 @@ describe('Medly API', () => {
     // Combined with role filter
     expect((await search('فاطمه', '&role=USER')).data).toEqual([]);
     expect((await search('فاطمه', '&role=ADMIN')).data.map((u) => u.id)).toEqual([fatimaId]);
+
+    // Multi-word / space-separated search: extra spaces, reversed order, skipping middle name, name + email
+    const fullNameId = '99999999-9999-4999-8999-999999999999';
+    await env.DB.prepare('INSERT INTO users (id, external_subject, email, name, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(fullNameId, 'seed-fullname', 'youssef.hassan@example.test', 'أحمد محمد علي', 'USER', now + 3, now + 3).run();
+
+    expect((await search('احمد علي')).data.map((u) => u.id)).toEqual([fullNameId]);
+    expect((await search('على   أحمد')).data.map((u) => u.id)).toEqual([fullNameId]);
+    expect((await search('احمد   youssef.hassan')).data.map((u) => u.id)).toEqual([fullNameId]);
+    expect((await search('احمد خالد')).data).toEqual([]);
+    expect((await search('Student   Other')).data.map((u) => u.id)).toEqual([secondUserId]);
   });
 
   it('lets admins and super admins list users while rejecting students and unauthenticated callers', async () => {

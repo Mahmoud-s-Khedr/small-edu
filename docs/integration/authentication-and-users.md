@@ -148,7 +148,7 @@ See [the account deletion runbook](../account-deletion.md).
 type Query = {
   page?: number; // Default 1, minimum 1
   pageSize?: number; // Default 20, range 1–50
-  search?: string; // Optional, trimmed, max 200 chars; case-insensitive, Arabic-normalized (alef, taa marbuta, alef maqsura, diacritics/tatweel) substring match on name or email
+  search?: string; // Optional, trimmed, max 200 chars; case-insensitive, Arabic-normalized (alef, taa marbuta, alef maqsura, diacritics/tatweel) multi-word search across name or email (all space-separated terms must match in any order)
   role?: 'USER' | 'ADMIN' | 'SUPER_ADMIN'; // Optional exact role filter
 };
 ```

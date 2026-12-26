@@ -30,6 +30,6 @@ export function normalizeSearchText(value: string): string {
 
 export const adminUserFilters = paginationQuery.extend({
   search: z.string().trim().max(200).optional()
-    .describe('Case-insensitive, Arabic-normalized substring match against user name or email'),
+    .describe('Case-insensitive, Arabic-normalized multi-word search across user name or email (all space-separated terms must match)'),
   role: z.enum(['USER', 'ADMIN', 'SUPER_ADMIN']).optional().describe('Filter users by role'),
 });

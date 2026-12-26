@@ -24,13 +24,15 @@ function normalizedSearchColumn(column: AnySQLiteColumn): SQL {
   );
 }
 
+const MAX_SEARCH_TOKENS = 10;
+
 function userConditions(query: { search?: string; role?: 'USER' | 'ADMIN' | 'SUPER_ADMIN' }): SQL | undefined {
   const filters: SQL[] = [];
   if (query.role) filters.push(eq(users.role, query.role));
   if (query.search) {
-    const normalized = normalizeSearchText(query.search);
-    if (normalized) {
-      const pattern = `%${escapeLike(normalized)}%`;
+    const tokens = [...new Set(normalizeSearchText(query.search).split(/\s+/).filter(Boolean))].slice(0, MAX_SEARCH_TOKENS);
+    for (const token of tokens) {
+      const pattern = `%${escapeLike(token)}%`;
       filters.push(or(
         sql`${normalizedSearchColumn(users.name)} LIKE ${pattern} ESCAPE '\\'`,
         sql`${normalizedSearchColumn(users.email)} LIKE ${pattern} ESCAPE '\\'`,
