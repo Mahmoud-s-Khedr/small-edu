@@ -148,13 +148,15 @@ See [the account deletion runbook](../account-deletion.md).
 type Query = {
   page?: number; // Default 1, minimum 1
   pageSize?: number; // Default 20, range 1–50
+  search?: string; // Optional, trimmed, max 200 chars; case-insensitive, Arabic-normalized (alef, taa marbuta, alef maqsura, diacritics/tatweel) substring match on name or email
+  role?: 'USER' | 'ADMIN' | 'SUPER_ADMIN'; // Optional exact role filter
 };
 ```
 
-Example: `GET /admin/users?page=2&pageSize=20`.
+Example: `GET /admin/users?page=1&pageSize=20&search=sara&role=USER`.
 Users are ordered newest first, with descending user ID breaking timestamp ties.
-Invalid pagination returns `422`. Pages beyond the last page return an empty
-`data` array and the total count.
+Invalid pagination, role, or search parameters return `422`. Pages beyond the
+last page return an empty `data` array and the filtered total count.
 
 **Expected response — `200 OK`**
 

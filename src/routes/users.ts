@@ -1,10 +1,12 @@
-import { count, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, or, sql, type SQL } from 'drizzle-orm';
+import type { AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
 import { ApiRouter } from '../openapi';
 import { z } from 'zod';
 import { db } from '../db/client';
 import { users } from '../db/schema';
 import { conflict, forbidden, notFound } from '../lib/errors';
-import { pagination, paginationQuery } from '../lib/pagination';
+import { pagination } from '../lib/pagination';
+import { adminUserFilters, ARABIC_SEARCH_REPLACEMENTS, normalizeSearchText } from '../lib/user-filters';
 import { requireAdmin, requireAuth, requireSuperAdmin } from '../middleware/auth';
 import type { AppBindings } from '../types';
 
@@ -13,11 +15,38 @@ const userIdParam = z.object({ userId: z.string().uuid() });
 // only grant or revoke the operational ADMIN role.
 const roleInput = z.object({ role: z.enum(['USER', 'ADMIN']) });
 
+const escapeLike = (value: string) => value.replace(/[\\%_]/g, '\\$&');
+
+function normalizedSearchColumn(column: AnySQLiteColumn): SQL {
+  return ARABIC_SEARCH_REPLACEMENTS.reduce<SQL>(
+    (expr, [from, to]) => sql`replace(${expr}, ${sql.raw(`'${from}'`)}, ${sql.raw(`'${to}'`)})`,
+    sql`lower(${column})`,
+  );
+}
+
+function userConditions(query: { search?: string; role?: 'USER' | 'ADMIN' | 'SUPER_ADMIN' }): SQL | undefined {
+  const filters: SQL[] = [];
+  if (query.role) filters.push(eq(users.role, query.role));
+  if (query.search) {
+    const normalized = normalizeSearchText(query.search);
+    if (normalized) {
+      const pattern = `%${escapeLike(normalized)}%`;
+      filters.push(or(
+        sql`${normalizedSearchColumn(users.name)} LIKE ${pattern} ESCAPE '\\'`,
+        sql`${normalizedSearchColumn(users.email)} LIKE ${pattern} ESCAPE '\\'`,
+      )!);
+    }
+  }
+  return filters.length ? and(...filters) : undefined;
+}
+
 export const adminUserRoutes = new ApiRouter<AppBindings>('/admin/users');
 adminUserRoutes.use('*', requireAuth, requireAdmin);
 
 adminUserRoutes.get('/', async (c) => {
-  const p = pagination(paginationQuery.parse(c.req.query()));
+  const query = adminUserFilters.parse(c.req.query());
+  const p = pagination(query);
+  const where = userConditions(query);
   const database = db(c.env.DB);
   const [items, totalRow] = await Promise.all([
     database.select({
@@ -27,8 +56,8 @@ adminUserRoutes.get('/', async (c) => {
       role: users.role,
       createdAt: users.createdAt,
       updatedAt: users.updatedAt,
-    }).from(users).orderBy(desc(users.createdAt), desc(users.id)).limit(p.limit).offset(p.offset),
-    database.select({ total: count() }).from(users).get(),
+    }).from(users).where(where).orderBy(desc(users.createdAt), desc(users.id)).limit(p.limit).offset(p.offset),
+    database.select({ total: count() }).from(users).where(where).get(),
   ]);
   return c.json({ data: items, meta: { ...p, total: totalRow?.total ?? 0 } });
 });

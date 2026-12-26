@@ -726,13 +726,110 @@ describe('Medly API', () => {
     expect((await list('?pageSize=50')).data).toHaveLength(4);
   });
 
-  it.each(['page=0', 'page=-1', 'page=1.5', 'page=abc', 'pageSize=0', 'pageSize=51', 'pageSize=1.5', 'pageSize=abc'])(
-    'rejects invalid user pagination: %s', async (query) => {
+  it.each(['page=0', 'page=-1', 'page=1.5', 'page=abc', 'pageSize=0', 'pageSize=51', 'pageSize=1.5', 'pageSize=abc', 'role=INVALID', `search=${'a'.repeat(201)}`])(
+    'rejects invalid user query parameters: %s', async (query) => {
       const response = await request(`/api/v1/admin/users?${query}`, { headers: auth(superAdminId) });
       expect(response.status).toBe(422);
       await response.body?.cancel();
     },
   );
+
+  it('filters and searches users by name, email, and role with accurate pagination totals', async () => {
+    const specialId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const now = Date.now() + 10_000;
+    await env.DB.prepare('INSERT INTO users (id, external_subject, email, name, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .bind(specialId, 'seed-special', 'sara_100%@example.test', 'Sara Ali', 'USER', now, now).run();
+
+    const list = async (query = '') => {
+      const response = await request(`/api/v1/admin/users${query}`, { headers: auth(adminId) });
+      expect(response.status).toBe(200);
+      return response.json<{ data: { id: string; role: string }[]; meta: Record<string, number> }>();
+    };
+
+    // Case-insensitive search by name
+    const byName = await list('?search=sArA');
+    expect(byName.data.map((u) => u.id)).toEqual([specialId]);
+    expect(byName.meta.total).toBe(1);
+
+    // Case-insensitive search by email
+    const byEmail = await list('?search=OTHER@EXAMPLE');
+    expect(byEmail.data.map((u) => u.id)).toEqual([secondUserId]);
+    expect(byEmail.meta.total).toBe(1);
+
+    // Escapes SQL LIKE wildcards (% and _)
+    const byWildcard = await list(`?search=${encodeURIComponent('100%')}`);
+    expect(byWildcard.data.map((u) => u.id)).toEqual([specialId]);
+    const percentOnly = await list(`?search=${encodeURIComponent('%')}`);
+    expect(percentOnly.data.map((u) => u.id)).toEqual([specialId]);
+    const underscoreOnly = await list(`?search=${encodeURIComponent('_')}`);
+    expect(underscoreOnly.data.map((u) => u.id)).toEqual([specialId]);
+
+    // Blank / whitespace-only search behaves like no search filter
+    const blank = await list('?search=%20%20%20');
+    expect(blank.meta.total).toBe(5);
+
+    // Filter by role
+    const onlyUsers = await list('?role=USER');
+    expect(onlyUsers.meta.total).toBe(3);
+    expect(onlyUsers.data.every((u) => u.role === 'USER')).toBe(true);
+
+    const onlyAdmins = await list('?role=ADMIN');
+    expect(onlyAdmins.data.map((u) => u.id)).toEqual([adminId]);
+    expect(onlyAdmins.meta.total).toBe(1);
+
+    const onlySuperAdmins = await list('?role=SUPER_ADMIN');
+    expect(onlySuperAdmins.data.map((u) => u.id)).toEqual([superAdminId]);
+    expect(onlySuperAdmins.meta.total).toBe(1);
+
+    // Combined search + role + pagination
+    const combined = await list('?search=admin&role=ADMIN');
+    expect(combined.data.map((u) => u.id)).toEqual([adminId]);
+    expect(combined.meta.total).toBe(1);
+
+    const pagedStudents = await list('?search=student&role=USER&page=1&pageSize=1');
+    expect(pagedStudents.data).toHaveLength(1);
+    expect(pagedStudents.meta).toEqual({ page: 1, pageSize: 1, limit: 1, offset: 0, total: 2 });
+  });
+
+  it('supports Arabic search with alef, taa marbuta, alef maqsura, tatweel, and diacritic normalization', async () => {
+    const ahmedId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const fatimaId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    const mostafaId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+    const now = Date.now() + 20_000;
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO users (id, external_subject, email, name, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(ahmedId, 'seed-ahmed', 'ahmed@example.test', 'أَحْمَد مُحَمَّد', 'USER', now, now),
+      env.DB.prepare('INSERT INTO users (id, external_subject, email, name, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(fatimaId, 'seed-fatima', 'fatima@example.test', 'فاطمة علي', 'ADMIN', now + 1, now + 1),
+      env.DB.prepare('INSERT INTO users (id, external_subject, email, name, role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .bind(mostafaId, 'seed-mostafa', 'mostafa@example.test', 'مصطفى إبراهيم', 'USER', now + 2, now + 2),
+    ]);
+
+    const search = async (term: string, extra = '') => {
+      const response = await request(`/api/v1/admin/users?search=${encodeURIComponent(term)}${extra}`, { headers: auth(adminId) });
+      expect(response.status).toBe(200);
+      return response.json<{ data: { id: string }[]; meta: Record<string, number> }>();
+    };
+
+    // Alef normalization (أ / إ / آ / ا) + diacritics stripped
+    expect((await search('احمد')).data.map((u) => u.id)).toEqual([ahmedId]);
+    expect((await search('أحمد')).data.map((u) => u.id)).toEqual([ahmedId]);
+    expect((await search('محمد')).data.map((u) => u.id)).toEqual([ahmedId]);
+    expect((await search('محـمد')).data.map((u) => u.id)).toEqual([ahmedId]);
+    expect((await search('ابراهيم')).data.map((u) => u.id)).toEqual([mostafaId]);
+
+    // Taa marbuta (ة <-> ه)
+    expect((await search('فاطمه')).data.map((u) => u.id)).toEqual([fatimaId]);
+    expect((await search('فاطمة')).data.map((u) => u.id)).toEqual([fatimaId]);
+
+    // Alef maqsura (ى <-> ي)
+    expect((await search('مصطفي')).data.map((u) => u.id)).toEqual([mostafaId]);
+    expect((await search('على')).data.map((u) => u.id)).toEqual([fatimaId]);
+
+    // Combined with role filter
+    expect((await search('فاطمه', '&role=USER')).data).toEqual([]);
+    expect((await search('فاطمه', '&role=ADMIN')).data.map((u) => u.id)).toEqual([fatimaId]);
+  });
 
   it('lets admins and super admins list users while rejecting students and unauthenticated callers', async () => {
     expect((await request('/api/v1/admin/users')).status).toBe(401);
