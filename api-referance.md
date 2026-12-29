@@ -537,7 +537,7 @@ type Response = Success<Upload>;
 
 ### `GET /lectures/:lectureId/materials/:materialId/download`
 
-The material response includes `downloadUrl`: a 10-minute signed R2 `GET` URL
+The material response includes `downloadUrl`: a 5-minute signed R2 `GET` URL
 with the stored content type and attachment filename. This legacy route returns
 `302 Found` to a newly signed equivalent URL.
 
@@ -686,7 +686,7 @@ type Response = Success<Booking>;
 
 ### `GET /admin/bookings/:bookingId/receipt` — Admin
 
-Admin booking-list items include `receiptDownloadUrl`: a 10-minute signed R2
+Admin booking-list items include `receiptDownloadUrl`: a 5-minute signed R2
 `GET` URL for the private receipt. The receipt object key is never exposed in a
 JSON response. This legacy route returns `302 Found` to a newly signed
 equivalent URL.

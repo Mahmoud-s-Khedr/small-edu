@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { badRequest, serviceUnavailable } from './errors';
 import { MAX_UPLOAD_BYTES, objectKey, safeFilename, type UploadPurpose } from './storage';
 
-const URL_TTL_SECONDS = 10 * 60;
+const UPLOAD_URL_TTL_SECONDS = 10 * 60;
+const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 
 export const uploadDetails = z.object({
   filename: z.string().trim().min(1).max(255),
@@ -35,7 +36,7 @@ export async function createPresignedUpload(
   }
   const key = objectKey(purpose, ownerId, details.filename);
   const endpoint = new URL(`https://${env.R2_BUCKET_NAME ?? 'medly-storage'}.${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key.split('/').map(encodeURIComponent).join('/')}`);
-  endpoint.searchParams.set('X-Amz-Expires', String(URL_TTL_SECONDS));
+  endpoint.searchParams.set('X-Amz-Expires', String(UPLOAD_URL_TTL_SECONDS));
   const client = new AwsClient({
     accessKeyId: env.R2_S3_ACCESS_KEY_ID,
     secretAccessKey: env.R2_S3_SECRET_ACCESS_KEY,
@@ -47,7 +48,7 @@ export async function createPresignedUpload(
     headers: { 'Content-Type': details.contentType },
     aws: { signQuery: true, service: 's3', region: 'auto' },
   });
-  const expiresAt = new Date(Date.now() + URL_TTL_SECONDS * 1_000).toISOString();
+  const expiresAt = new Date(Date.now() + UPLOAD_URL_TTL_SECONDS * 1_000).toISOString();
   return {
     objectKey: key,
     filename: safeFilename(details.filename),
@@ -69,7 +70,7 @@ export function downloadSigner(env: Env) {
       throw serviceUnavailable('Direct downloads are not configured');
     }
     const endpoint = new URL(`https://${env.R2_BUCKET_NAME ?? 'medly-storage'}.${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${key.split('/').map(encodeURIComponent).join('/')}`);
-    endpoint.searchParams.set('X-Amz-Expires', String(URL_TTL_SECONDS));
+    endpoint.searchParams.set('X-Amz-Expires', String(DOWNLOAD_URL_TTL_SECONDS));
     // These S3 response overrides are part of the signature, so a recipient
     // cannot alter the MIME type or force a different filename.
     if (options.contentType) endpoint.searchParams.set('response-content-type', options.contentType);

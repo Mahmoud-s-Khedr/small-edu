@@ -325,7 +325,7 @@ accepted access to the lecture's module.
 
 ### `GET /lectures/:lectureId/materials`
 
-**Job:** list downloadable material metadata and 10-minute signed R2 download
+**Job:** list downloadable material metadata and 5-minute signed R2 download
 URLs. Private R2 object keys are never returned to the client. Any
 authenticated user can list and download materials; unlike video playback,
 these routes do not require accepted module access.
@@ -368,7 +368,7 @@ Lecture materials have no MIME-type allowlist.
 type Path = { lectureId: string; materialId: string }; // UUIDs
 ```
 
-**Expected response — `302 Found`:** redirects to a 10-minute signed R2 `GET`
+**Expected response — `302 Found`:** redirects to a 5-minute signed R2 `GET`
 URL. Prefer the `downloadUrl` returned by the material list/create/update
 responses.
 

@@ -492,7 +492,7 @@ describe('Medly API', () => {
     expect(await env.STORAGE.head(abandonedKey)).not.toBeNull();
     const receiptDownload = await request(`/api/v1/admin/bookings/${bookingId}/receipt`, { headers: auth(adminId), redirect: 'manual' });
     expect(receiptDownload.status).toBe(302);
-    expect(new URL(receiptDownload.headers.get('Location') ?? '').searchParams.get('X-Amz-Expires')).toBe('600');
+    expect(new URL(receiptDownload.headers.get('Location') ?? '').searchParams.get('X-Amz-Expires')).toBe('300');
     const decision = await json(`/api/v1/admin/bookings/${bookingId}`, 'PATCH', { status: 'ACCEPTED' });
     expect(decision.status).toBe(200);
     expect(await decision.json()).toMatchObject({ data: { userId: null, user: { id: null, name: 'Deleted user', email: null, role: null }, payerName: 'Student', payerEmail: 'student@example.test', status: 'ACCEPTED' } });
@@ -1257,7 +1257,7 @@ describe('Medly API', () => {
     expect(receipt.status).toBe(302);
     const receiptUrl = new URL(receipt.headers.get('Location') ?? '');
     expect(receiptUrl.origin).toBe('https://medly-storage.test-account.r2.cloudflarestorage.com');
-    expect(receiptUrl.searchParams.get('X-Amz-Expires')).toBe('600');
+    expect(receiptUrl.searchParams.get('X-Amz-Expires')).toBe('300');
     expect(receiptUrl.searchParams.get('X-Amz-Signature')).toBeTruthy();
     expect((await json(`/api/v1/admin/bookings/${bookingId}`, 'PATCH', { status: 'ACCEPTED' })).status).toBe(200);
     expect(await (await request(`/api/v1/modules/${moduleId}`, { headers: auth(userId) })).json())
@@ -1313,9 +1313,10 @@ describe('Medly API', () => {
     expect(attached.status).toBe(201);
     const attachedMaterial = await attached.json() as { data: { id: string; lectureId: string; originalFilename: string; sizeBytes: number; downloadUrl: string } };
     expect(attachedMaterial).toMatchObject({ data: { lectureId, originalFilename: 'notes.pdf', sizeBytes: 5 } });
-    expect(new URL(attachedMaterial.data.downloadUrl).searchParams.get('X-Amz-Expires')).toBe('600');
+    expect(new URL(attachedMaterial.data.downloadUrl).searchParams.get('X-Amz-Expires')).toBe('300');
     const materialDownload = await request(`/api/v1/lectures/${lectureId}/materials/${attachedMaterial.data.id}/download`, { headers: auth(userId), redirect: 'manual' });
     expect(materialDownload.status).toBe(302);
+    expect(new URL(materialDownload.headers.get('Location') ?? '').searchParams.get('X-Amz-Expires')).toBe('300');
     expect(new URL(materialDownload.headers.get('Location') ?? '').searchParams.get('X-Amz-Signature')).toBeTruthy();
     expect((await json(`/api/v1/lectures/${lectureId}/materials`, 'POST', { uploadKey: plan.objectKey })).status).toBe(409);
 
@@ -1377,7 +1378,7 @@ describe('Medly API', () => {
     for (const imageUrl of [listedCard.frontImageUrl, listedCard.backImageUrl]) {
       const parsed = new URL(imageUrl);
       expect(parsed.origin).toBe('https://medly-storage.test-account.r2.cloudflarestorage.com');
-      expect(parsed.searchParams.get('X-Amz-Expires')).toBe('600');
+      expect(parsed.searchParams.get('X-Amz-Expires')).toBe('300');
       expect(parsed.searchParams.get('X-Amz-Signature')).toBeTruthy();
     }
 

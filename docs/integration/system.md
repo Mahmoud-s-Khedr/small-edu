@@ -37,7 +37,7 @@ is responding. This is the only public endpoint.
   before expiry replaces that same object.
 - Treat `204 No Content` as a successful response with no JSON to parse.
 - Download URL fields (`downloadUrl`, `receiptDownloadUrl`, `frontImageUrl`,
-  and `backImageUrl`) are 10-minute signed R2 `GET` URLs. Use them directly;
+  and `backImageUrl`) are 5-minute signed R2 `GET` URLs. Use them directly;
   they set the stored content type and attachment filename where applicable.
   The two legacy material/receipt download endpoints return `302` redirects to
   freshly signed equivalents.

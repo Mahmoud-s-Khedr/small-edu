@@ -86,7 +86,7 @@ All routes except health require a bearer token. Admin routes additionally requi
 - `GET|POST /api/v1/lectures/:lectureId/flashcards`, `PUT /api/v1/flashcards/:flashcardId/state`
 - `GET|POST /api/v1/lectures/:lectureId/mcqs`, `POST /api/v1/mcqs/:mcqId/check-answer`
 
-Uploads and downloads use 10-minute, single-object R2 presigned URLs. Material responses and admin booking responses include equivalent short-lived presigned `GET` URLs, as do flashcard image responses. The API authenticates and validates the requested filename, MIME type, and size; the client sends upload bytes directly to private R2, then calls a completion endpoint that verifies the stored object's exact size and MIME type before it is attached to application data.
+Uploads use 10-minute and downloads use 5-minute, single-object R2 presigned URLs. Material responses and admin booking responses include equivalent short-lived presigned `GET` URLs, as do flashcard image responses. The API authenticates and validates the requested filename, MIME type, and size; the client sends upload bytes directly to private R2, then calls a completion endpoint that verifies the stored object's exact size and MIME type before it is attached to application data.
 
 Before deploying direct uploads, create an R2 S3 API token limited to **Object Read & Write** for `medly-storage` and set Worker secrets `R2_S3_ACCESS_KEY_ID` and `R2_S3_SECRET_ACCESS_KEY`; set non-secret variables `R2_ACCOUNT_ID` and (if different) `R2_BUCKET_NAME`. Configure the bucket CORS policy to allow `GET` and `PUT` from each browser origin in `CORS_ORIGINS`, allow the `Content-Type` request header, and expose `ETag`.
 

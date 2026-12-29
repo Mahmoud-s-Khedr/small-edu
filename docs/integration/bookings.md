@@ -187,7 +187,7 @@ Example: `GET /admin/bookings?status=PENDING&from=2026-10-01&to=2026-10-13&page=
 
 **Path DTO:** `type Path = { bookingId: string }; // UUID`
 
-**Expected response — `302 Found`:** redirects to a 10-minute signed R2 `GET`
+**Expected response — `302 Found`:** redirects to a 5-minute signed R2 `GET`
 URL. Prefer `receiptDownloadUrl` returned by the admin booking list. The client
 never receives the receipt storage key.
 
