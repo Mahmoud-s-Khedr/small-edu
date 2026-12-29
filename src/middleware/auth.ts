@@ -1,10 +1,12 @@
 import { and, eq, isNull } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import type { MiddlewareHandler } from 'hono';
 import { db } from '../db/client';
 import { appSettings, users } from '../db/schema';
+import { checkAppVersion } from '../lib/app-version';
 import { checkDevice, deviceId } from '../lib/devices';
-import { DEVICE_RESTRICTION_ENABLED } from '../lib/settings';
+import { APP_VERSION, DEVICE_RESTRICTION_ENABLED } from '../lib/settings';
 import { forbidden, unauthorized } from '../lib/errors';
 import type { AppBindings, AuthUser, Role } from '../types';
 
@@ -77,29 +79,47 @@ export async function verifyFirebaseIdToken(
   }
 }
 
-export async function resolveUser(token: string, env: Env, presented?: string): Promise<AuthUser | null> {
+const appVersionSettings = alias(appSettings, 'app_version_settings');
+
+export async function resolveUser(
+  token: string,
+  env: Env,
+  presentedDevice?: string,
+  presentedAppVersion?: string,
+  options: { skipAppVersionCheck?: boolean } = {},
+): Promise<AuthUser | null> {
   const identity = await verifyFirebaseIdToken(token, env);
   if (!identity) return null;
   const user = await db(env.DB).select({
     id: users.id, email: users.email, name: users.name, role: users.role,
     device: users.device, restricted: appSettings.enabled,
-  }).from(users).leftJoin(appSettings, eq(appSettings.key, DEVICE_RESTRICTION_ENABLED))
+    appVersionEnforced: appVersionSettings.enabled, minAppVersion: appVersionSettings.value,
+  }).from(users)
+    .leftJoin(appSettings, eq(appSettings.key, DEVICE_RESTRICTION_ENABLED))
+    .leftJoin(appVersionSettings, eq(appVersionSettings.key, APP_VERSION))
     .where(and(eq(users.externalSubject, identity.subject), isNull(users.deletionRequestedAt))).get();
-  if (user?.role === 'USER' && user.restricted) checkDevice(user.device, deviceId(presented));
-  return user ? { id: user.id, email: user.email, name: user.name, role: user.role } : null;
+  if (!user) return null;
+  if (!options.skipAppVersionCheck && user.appVersionEnforced && user.minAppVersion) {
+    checkAppVersion(user.minAppVersion, presentedAppVersion);
+  }
+  if (user.role === 'USER' && user.restricted) checkDevice(user.device, deviceId(presentedDevice));
+  return { id: user.id, email: user.email, name: user.name, role: user.role };
 }
 
-export const requireAuth: MiddlewareHandler<AppBindings> = async (c, next) => {
+const createRequireAuth = (options: { skipAppVersionCheck?: boolean } = {}): MiddlewareHandler<AppBindings> => async (c, next) => {
   // Root-mounted routers can match the same request. Only this middleware
   // sets user, after all checks pass. Never reuse it across requests.
   if (c.get('user')) return next();
   const value = c.req.header('Authorization');
   if (!value?.startsWith('Bearer ')) throw unauthorized();
-  const user = await resolveUser(value.slice(7), c.env, c.req.header('X-Device-ID'));
+  const user = await resolveUser(value.slice(7), c.env, c.req.header('X-Device-ID'), c.req.header('version'), options);
   if (!user) throw unauthorized('Invalid or expired authentication token');
   c.set('user', user);
   await next();
 };
+
+export const requireAuth = createRequireAuth();
+export const requireAuthAllowOutdatedApp = createRequireAuth({ skipAppVersionCheck: true });
 
 export const requireRole = (...roles: Role[]): MiddlewareHandler<AppBindings> => async (c, next) => {
   const user = c.get('user');

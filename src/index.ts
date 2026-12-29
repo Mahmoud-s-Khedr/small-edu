@@ -22,7 +22,7 @@ import type { AppBindings } from './types';
 const app = new OpenAPIHono<AppBindings>();
 app.use('*', async (c, next) => {
   const origins = c.env.CORS_ORIGINS?.split(',').map((origin) => origin.trim()).filter(Boolean) ?? [];
-  return cors({ origin: (origin) => origins.includes('*') || origins.includes(origin) ? origin : '', allowHeaders: ['Authorization', 'Content-Type', 'X-Device-ID'], credentials: true })(c, next);
+  return cors({ origin: (origin) => origins.includes('*') || origins.includes(origin) ? origin : '', allowHeaders: ['Authorization', 'Content-Type', 'X-Device-ID', 'version'], credentials: true })(c, next);
 });
 app.onError(errorHandler);
 app.notFound((c) => c.json({ error: { code: 'NOT_FOUND', message: 'Route not found' } }, 404));
@@ -39,6 +39,7 @@ api.doc31('/openapi', {
 app.get('/api/v1/docs', swaggerUI({ url: '/api/v1/openapi' }));
 api.route('/health', healthRoutes);
 api.route('/app-version', appVersionRoutes);
+api.route('/admin/settings', adminSettingsRoutes);
 api.route('/auth', authRoutes);
 api.route('/me', meRoutes);
 api.route('/telemetry', telemetryRoutes);
@@ -52,7 +53,6 @@ api.route('/', mcqRoutes);
 api.route('/bookings', bookingRoutes);
 api.route('/admin/bookings', adminBookingRoutes);
 api.route('/admin/users', adminUserRoutes);
-api.route('/admin/settings', adminSettingsRoutes);
 app.route('/api/v1', api);
 
 export default {

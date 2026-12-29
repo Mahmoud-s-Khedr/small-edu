@@ -940,9 +940,13 @@ for client integration, errors, and rollout.
 
 ## Mobile app force update (app version)
 
-`APP_VERSION` is stored in D1 (`app_settings.value`) and defaults to `null` until set.
+`APP_VERSION` is stored in D1 (`app_settings.value`) and defaults to `null` until set. Server-side enforcement is controlled by `app_settings.enabled` on the same row and defaults to `false`.
 
 | Method | Path (under `/api/v1`) | Access |
 | --- | --- | --- |
-| GET | `/app-version` | Public (no auth or `X-Device-ID` required); returns `{ "data": { "version": "1.2.0" } }` (or `null` when unset) |
-| PUT | `/admin/settings/app-version` | Super admin only; body: `{ "version": "1.2.0" }` (non-empty string, max 64 chars) |
+| GET | `/app-version` | Public (no auth, `X-Device-ID`, or `version` header required); returns `{ "data": { "version": "2.5.22" } }` (or `null` when unset) |
+| GET | `/admin/settings/app-version` | Admin or super admin; returns `{ "data": { "version": "2.5.22", "enforced": false } }` |
+| PUT | `/admin/settings/app-version` | Super admin only; body: `{ "version": "2.5.22" }` (must be semantic `major.minor.patch` with optional `+build` while enforcement is enabled) |
+| PATCH | `/admin/settings/app-version` | Super admin only; body: `{ "enforced": true }`; requires a valid semantic `APP_VERSION` before enabling |
+
+When `enforced` is `true`, all authenticated users (`USER`, `ADMIN`, `SUPER_ADMIN`) must send the `version` header (`version: 2.5.22`) >= the configured `APP_VERSION` on protected requests and `POST /auth/session`. Missing, malformed, or older versions receive `426 Upgrade Required` with `{ "error": { "code": "APP_UPDATE_REQUIRED", "message": "Please update the app to the latest version to continue." } }`. `GET /health`, `GET /app-version`, `POST /auth/logout`, `DELETE /me`, and `/admin/settings/*` are exempt so super admins cannot lock themselves out of changing the setting. See [docs/integration/app-version-enforcement.md](docs/integration/app-version-enforcement.md).

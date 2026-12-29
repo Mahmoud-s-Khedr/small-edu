@@ -2,10 +2,12 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { ApiRouter } from '../openapi';
 import { db } from '../db/client';
 import { users } from '../db/schema';
+import { checkAppVersion } from '../lib/app-version';
 import { deviceId, registerDevice, releaseDevice, restrictDevice } from '../lib/devices';
 import { conflict, unauthorized } from '../lib/errors';
+import { getAppVersionSetting } from '../lib/settings';
 import { authSessionInput } from '../lib/validation';
-import { requireAuth, verifyFirebaseIdToken } from '../middleware/auth';
+import { requireAuthAllowOutdatedApp, verifyFirebaseIdToken } from '../middleware/auth';
 import type { AppBindings, AuthUser } from '../types';
 
 const asAuthUser = (user: Pick<typeof users.$inferSelect, 'id' | 'email' | 'name' | 'role'>): AuthUser => ({
@@ -33,7 +35,12 @@ authRoutes.post('/session', async (c) => {
       email_verified: false,
     } }, 401);
   }
+  const enforceAppVersion = async () => {
+    const { version, enforced } = await getAppVersionSetting(c.env);
+    if (enforced && version) checkAppVersion(version, c.req.header('version'));
+  };
   const session = async (user: Parameters<typeof asAuthUser>[0], created = false) => {
+    await enforceAppVersion();
     if (await restrictDevice(c.env, user.role)) {
       await registerDevice(c.env, user.id, deviceId(c.req.header('X-Device-ID')), identity.authTime);
     }
@@ -60,7 +67,8 @@ authRoutes.post('/session', async (c) => {
     if (emailMatch.externalSubject) {
       throw conflict('This email address is already linked to a different Firebase account');
     }
-    // Reject invalid device input before changing the legacy account's identity.
+    // Reject outdated app versions and invalid device input before changing the legacy account's identity.
+    await enforceAppVersion();
     if (await restrictDevice(c.env, emailMatch.role)) deviceId(c.req.header('X-Device-ID'));
 
     // The predicate preserves a legacy account if two first-login requests race.
@@ -98,6 +106,7 @@ authRoutes.post('/session', async (c) => {
     updatedAt: now,
   };
   // A rejected session must not leave a newly provisioned local account behind.
+  await enforceAppVersion();
   if (await restrictDevice(c.env, created.role)) deviceId(c.req.header('X-Device-ID'));
 
   try {
@@ -120,7 +129,7 @@ authRoutes.post('/session', async (c) => {
   }
 });
 
-authRoutes.post('/logout', requireAuth, async (c) => {
+authRoutes.post('/logout', requireAuthAllowOutdatedApp, async (c) => {
   const user = c.get('user');
   const presented = c.req.header('X-Device-ID');
   // When disabled, a matching UUID may still release an old registration.

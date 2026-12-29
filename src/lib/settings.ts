@@ -7,8 +7,20 @@ export async function deviceRestrictionEnabled(env: Env): Promise<boolean> {
   return setting?.enabled === 1;
 }
 
+export type AppVersionSetting = {
+  version: string | null;
+  enforced: boolean;
+};
+
+export async function getAppVersionSetting(env: Env): Promise<AppVersionSetting> {
+  const setting = await env.DB.prepare('SELECT value, enabled FROM app_settings WHERE key = ?')
+    .bind(APP_VERSION).first<{ value: string | null; enabled: number }>();
+  return {
+    version: setting?.value ?? null,
+    enforced: setting?.enabled === 1,
+  };
+}
+
 export async function getAppVersion(env: Env): Promise<string | null> {
-  const setting = await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?')
-    .bind(APP_VERSION).first<{ value: string | null }>();
-  return setting?.value ?? null;
+  return (await getAppVersionSetting(env)).version;
 }

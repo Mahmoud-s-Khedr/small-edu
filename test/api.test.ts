@@ -1819,4 +1819,112 @@ describe('mobile app version', () => {
     expect(await (await request('/api/v1/admin/settings/device-restriction', { headers: auth(adminId) })).json())
       .toEqual({ data: { DEVICE_RESTRICTION_ENABLED: true } });
   });
+
+  it('manages app version enforcement settings and requires semantic versions while enabled', async () => {
+    const initial = await request(setPath, { headers: auth(adminId) });
+    expect(initial.status).toBe(200);
+    expect(await initial.json()).toEqual({ data: { version: null, enforced: false } });
+
+    expect((await json(setPath, 'PATCH', { enforced: true }, userId)).status).toBe(403);
+    expect((await json(setPath, 'PATCH', { enforced: true }, adminId)).status).toBe(403);
+    expect((await json(setPath, 'PATCH', { enforced: 'true' }, superAdminId)).status).toBe(422);
+
+    // Cannot enable enforcement when APP_VERSION is unset or non-semantic.
+    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(400);
+    expect((await json(setPath, 'PUT', { version: 'v2.0-beta' }, superAdminId)).status).toBe(200);
+    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(400);
+
+    // Set a semantic version and confirm requests still work while enforcement is off.
+    expect((await json(setPath, 'PUT', { version: '1.5.0' }, superAdminId)).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(200);
+
+    // Enable enforcement; non-semantic version updates are now rejected.
+    const enabled = await json(setPath, 'PATCH', { enforced: true }, superAdminId);
+    expect(enabled.status).toBe(200);
+    expect(await enabled.json()).toEqual({ data: { version: '1.5.0', enforced: true } });
+    expect(await (await request(setPath, { headers: auth(adminId) })).json())
+      .toEqual({ data: { version: '1.5.0', enforced: true } });
+    expect((await json(setPath, 'PUT', { version: 'invalid' }, superAdminId)).status).toBe(400);
+
+    // Disabling enforcement restores unrestricted access.
+    const disabled = await json(setPath, 'PATCH', { enforced: false }, superAdminId);
+    expect(disabled.status).toBe(200);
+    expect(await disabled.json()).toEqual({ data: { version: '1.5.0', enforced: false } });
+    expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(200);
+  });
+
+  it('blocks outdated or missing version header for USER accounts and compares build numbers', async () => {
+    expect((await json(setPath, 'PUT', { version: '2.5.22' }, superAdminId)).status).toBe(200);
+    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(200);
+
+    for (const versionHeader of [undefined, '', '2.5', 'v2.5.22', '2.5.21', '1.9.9', '2.5.21+999']) {
+      const headers = { ...auth(userId), ...(versionHeader !== undefined ? { version: versionHeader } : {}) };
+      const res = await request('/api/v1/me', { headers });
+      expect(res.status).toBe(426);
+      expect(await res.json()).toEqual({
+        error: { code: 'APP_UPDATE_REQUIRED', message: 'Please update the app to the latest version to continue.' },
+      });
+    }
+
+    for (const allowed of ['2.5.22', '2.5.22+1', '2.5.23', '3.0.0+42']) {
+      const res = await request('/api/v1/me', { headers: { ...auth(userId), version: allowed } });
+      expect(res.status).toBe(200);
+    }
+
+    // Build-number comparison when minimum version specifies +build.
+    expect((await json(setPath, 'PUT', { version: '2.5.22+10' }, superAdminId)).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '2.5.22' } })).status).toBe(426);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '2.5.22+9' } })).status).toBe(426);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '2.5.22+10' } })).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '2.5.22+11' } })).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '2.5.23' } })).status).toBe(200);
+  });
+
+  it('enforces version header for all roles and /auth/session while keeping escape routes and admin settings open', async () => {
+    expect((await json(setPath, 'PUT', { version: '2.5.22' }, superAdminId)).status).toBe(200);
+    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(200);
+
+    // Admins and super admins are also enforced on regular routes, but succeed with valid version.
+    expect((await request('/api/v1/me', { headers: auth(adminId) })).status).toBe(426);
+    expect((await request('/api/v1/me', { headers: auth(superAdminId) })).status).toBe(426);
+    expect((await request('/api/v1/me', { headers: { ...auth(adminId), version: '2.5.22' } })).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: { ...auth(superAdminId), version: '2.5.22' } })).status).toBe(200);
+
+    // Public endpoints, logout, and admin settings remain accessible without version header.
+    expect((await request('/api/v1/health')).status).toBe(200);
+    expect((await request(getPath)).status).toBe(200);
+    expect((await request('/api/v1/auth/logout', { method: 'POST', headers: auth(userId) })).status).toBe(204);
+    expect((await request(setPath, { headers: auth(adminId) })).status).toBe(200);
+
+    // POST /auth/session blocks outdated USER clients before provisioning a new account.
+    const freshToken = await firebaseToken({ email: 'new-student@example.test' }, {}, { subject: 'fresh-student-sub' });
+    const blockedSession = await request('/api/v1/auth/session', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${freshToken}`, version: '2.5.21' },
+    });
+    expect(blockedSession.status).toBe(426);
+    expect(await env.DB.prepare('SELECT id FROM users WHERE external_subject = ?').bind('fresh-student-sub').first()).toBeNull();
+
+    const allowedSession = await request('/api/v1/auth/session', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${freshToken}`, version: '2.5.22' },
+    });
+    expect(allowedSession.status).toBe(200);
+
+    // App version check takes precedence over device restriction when both are enabled.
+    expect((await json('/api/v1/admin/settings/device-restriction', 'PATCH', { DEVICE_RESTRICTION_ENABLED: true }, superAdminId)).status).toBe(200);
+    expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(426);
+
+    // CORS preflight allows version header.
+    const preflight = await request('/api/v1/me', {
+      method: 'OPTIONS',
+      headers: {
+        Origin: 'https://app.example',
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'authorization,version',
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Headers')?.toLowerCase()).toContain('version');
+  });
 });

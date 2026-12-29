@@ -5,7 +5,7 @@ import { adminBookingFilters, bookingFilters } from './lib/booking-filters';
 import { adminUserFilters } from './lib/user-filters';
 import { paginationQuery } from './lib/pagination';
 import {
-  appVersionInput, authSessionInput, facultyNameInput, flashcardIdParam, flashcardInput, flashcardPatch, lectureIdParam, lectureInput,
+  appVersionEnforcementInput, appVersionInput, authSessionInput, facultyNameInput, flashcardIdParam, flashcardInput, flashcardPatch, lectureIdParam, lectureInput,
   lecturePatch, mcqIdParam, mcqInput, mcqPatch, moduleIdParam, moduleInput,
   modulePatch, profileUpdateInput,
   paymentMethodIdParam, paymentMethodInput, paymentMethodPatch,
@@ -62,12 +62,14 @@ const key = (method: string, path: string) => {
 };
 const add = (route: Record<string, unknown>) => {
   if (route.security) {
-    route.description = `${route.description ?? ''} X-Device-ID (persistent UUID v4) is required only for USER accounts while the database DEVICE_RESTRICTION_ENABLED flag is true. ADMIN and SUPER_ADMIN accounts are exempt.`.trim();
+    route.description = `${route.description ?? ''} X-Device-ID (persistent UUID v4) is required only for USER accounts while DEVICE_RESTRICTION_ENABLED is true (ADMIN and SUPER_ADMIN are exempt). version (semantic version, e.g. 2.5.22) is required for all authenticated users while app version enforcement is enabled.`.trim();
     route.request = { ...(route.request as object), headers: z.object({
       'X-Device-ID': z.string().optional().describe('Persistent installation UUID v4; required for USER accounts only when device restriction is enabled'),
+      version: z.string().optional().describe('Client semantic app version (e.g. 2.5.22); required for all authenticated users when app version enforcement is enabled'),
     }) };
     route.responses = { ...(route.responses as object),
       422: { description: 'Invalid input or missing/malformed device ID when required', content: { 'application/json': { schema: error } } },
+      426: { description: 'APP_UPDATE_REQUIRED — client app version is missing or older than the required minimum', content: { 'application/json': { schema: error } } },
       401: { description: 'Invalid authentication, DEVICE_NOT_REGISTERED, DEVICE_MISMATCH, or REAUTHENTICATION_REQUIRED', content: { 'application/json': { schema: error } } },
       403: { description: 'Insufficient permissions', content: { 'application/json': { schema: error } } },
       404: { description: 'Resource not found', content: { 'application/json': { schema: error } } },
@@ -131,7 +133,10 @@ noContent('post', '/admin/users/{userId}/reset-device', ['Admin'], 'Reset a USER
 const deviceSetting = z.object({ DEVICE_RESTRICTION_ENABLED: z.boolean() }).strict();
 secured('get', '/admin/settings/device-restriction', ['Admin'], 'Read device restriction setting (admin)', envelope(deviceSetting));
 secured('patch', '/admin/settings/device-restriction', ['Admin'], 'Enable or disable student device restriction (admin)', envelope(deviceSetting), { body: { content: { 'application/json': { schema: deviceSetting } } } });
+const appVersionSetting = z.object({ version: z.string().nullable(), enforced: z.boolean() });
+secured('get', '/admin/settings/app-version', ['Admin'], 'Read mobile app version and enforcement setting (admin)', envelope(appVersionSetting));
 secured('put', '/admin/settings/app-version', ['Admin'], 'Set the required mobile app version (super admin)', envelope(z.object({ version: z.string() })), { body: { content: { 'application/json': { schema: appVersionInput } } } });
+secured('patch', '/admin/settings/app-version', ['Admin'], 'Enable or disable server-side mobile app version enforcement (super admin)', envelope(appVersionSetting), { body: { content: { 'application/json': { schema: appVersionEnforcementInput } } } });
 secured('get', '/me', ['Authentication'], 'Get the current local user', envelope(user));
 secured('patch', '/me', ['Authentication'], 'Update the current user’s display name', envelope(user), { body: { content: { 'application/json': { schema: profileUpdateInput.openapi('ProfileUpdateInput') } } } });
 
