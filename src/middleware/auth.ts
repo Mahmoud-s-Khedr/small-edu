@@ -99,7 +99,7 @@ export async function resolveUser(
     .leftJoin(appVersionSettings, eq(appVersionSettings.key, APP_VERSION))
     .where(and(eq(users.externalSubject, identity.subject), isNull(users.deletionRequestedAt))).get();
   if (!user) return null;
-  if (!options.skipAppVersionCheck && user.appVersionEnforced && user.minAppVersion) {
+  if (!options.skipAppVersionCheck && (user.appVersionEnforced ?? true) && user.minAppVersion) {
     checkAppVersion(user.minAppVersion, presentedAppVersion);
   }
   if (user.role === 'USER' && user.restricted) checkDevice(user.device, deviceId(presentedDevice));

@@ -17,7 +17,7 @@ export async function getAppVersionSetting(env: Env): Promise<AppVersionSetting>
     .bind(APP_VERSION).first<{ value: string | null; enabled: number }>();
   return {
     version: setting?.value ?? null,
-    enforced: setting?.enabled === 1,
+    enforced: setting ? setting.enabled === 1 : true,
   };
 }
 

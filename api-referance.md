@@ -940,12 +940,12 @@ for client integration, errors, and rollout.
 
 ## Mobile app force update (app version)
 
-`APP_VERSION` is stored in D1 (`app_settings.value`) and defaults to `null` until set. Server-side enforcement is controlled by `app_settings.enabled` on the same row and defaults to `false`.
+`APP_VERSION` is stored in D1 (`app_settings.value`) and defaults to `null` until set. Server-side enforcement is controlled by `app_settings.enabled` on the same row and defaults to `true` (active once `APP_VERSION` is set).
 
 | Method | Path (under `/api/v1`) | Access |
 | --- | --- | --- |
 | GET | `/app-version` | Public (no auth, `X-Device-ID`, or `version` header required); returns `{ "data": { "version": "2.5.22" } }` (or `null` when unset) |
-| GET | `/admin/settings/app-version` | Admin or super admin; returns `{ "data": { "version": "2.5.22", "enforced": false } }` |
+| GET | `/admin/settings/app-version` | Admin or super admin; returns `{ "data": { "version": "2.5.22", "enforced": true } }` |
 | PUT | `/admin/settings/app-version` | Super admin only; body: `{ "version": "2.5.22" }` (must be semantic `major.minor.patch` with optional `+build` while enforcement is enabled) |
 | PATCH | `/admin/settings/app-version` | Super admin only; body: `{ "enforced": true }`; requires a valid semantic `APP_VERSION` before enabling |
 

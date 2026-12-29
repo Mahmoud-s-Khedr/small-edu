@@ -1813,10 +1813,10 @@ describe('mobile app version', () => {
 
     // Public GET remains accessible even when device restriction is enabled.
     expect((await json('/api/v1/admin/settings/device-restriction', 'PATCH', { DEVICE_RESTRICTION_ENABLED: true }, superAdminId)).status).toBe(200);
-    const second = await json(setPath, 'PUT', { version: ' v2.0-beta ' }, superAdminId);
+    const second = await json(setPath, 'PUT', { version: ' 2.0.0 ' }, superAdminId);
     expect(second.status).toBe(200);
-    expect(await second.json()).toEqual({ data: { version: 'v2.0-beta' } });
-    expect(await (await request(getPath)).json()).toEqual({ data: { version: 'v2.0-beta' } });
+    expect(await second.json()).toEqual({ data: { version: '2.0.0' } });
+    expect(await (await request(getPath)).json()).toEqual({ data: { version: '2.0.0' } });
     expect(await (await request('/api/v1/admin/settings/device-restriction', { headers: auth(adminId) })).json())
       .toEqual({ data: { DEVICE_RESTRICTION_ENABLED: true } });
   });
@@ -1824,39 +1824,44 @@ describe('mobile app version', () => {
   it('manages app version enforcement settings and requires semantic versions while enabled', async () => {
     const initial = await request(setPath, { headers: auth(adminId) });
     expect(initial.status).toBe(200);
-    expect(await initial.json()).toEqual({ data: { version: null, enforced: false } });
+    expect(await initial.json()).toEqual({ data: { version: null, enforced: true } });
 
     expect((await json(setPath, 'PATCH', { enforced: true }, userId)).status).toBe(403);
     expect((await json(setPath, 'PATCH', { enforced: true }, adminId)).status).toBe(403);
     expect((await json(setPath, 'PATCH', { enforced: 'true' }, superAdminId)).status).toBe(422);
 
-    // Cannot enable enforcement when APP_VERSION is unset or non-semantic.
+    // Enforcement defaults to true, so non-semantic versions and enabling without a version are rejected.
     expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(400);
-    expect((await json(setPath, 'PUT', { version: 'v2.0-beta' }, superAdminId)).status).toBe(200);
-    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(400);
+    expect((await json(setPath, 'PUT', { version: 'v2.0-beta' }, superAdminId)).status).toBe(400);
 
-    // Set a semantic version and confirm requests still work while enforcement is off.
-    expect((await json(setPath, 'PUT', { version: '1.5.0' }, superAdminId)).status).toBe(200);
+    // Requests still work while APP_VERSION is unset.
     expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(200);
 
-    // Enable enforcement; non-semantic version updates are now rejected.
-    const enabled = await json(setPath, 'PATCH', { enforced: true }, superAdminId);
-    expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toEqual({ data: { version: '1.5.0', enforced: true } });
+    // Setting a semantic version immediately enforces it by default.
+    expect((await json(setPath, 'PUT', { version: '1.5.0' }, superAdminId)).status).toBe(200);
     expect(await (await request(setPath, { headers: auth(adminId) })).json())
       .toEqual({ data: { version: '1.5.0', enforced: true } });
+    expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(426);
+    expect((await request('/api/v1/me', { headers: { ...auth(userId), version: '1.5.0' } })).status).toBe(200);
     expect((await json(setPath, 'PUT', { version: 'invalid' }, superAdminId)).status).toBe(400);
 
-    // Disabling enforcement restores unrestricted access.
+    // Disabling enforcement restores unrestricted access and allows non-semantic strings.
     const disabled = await json(setPath, 'PATCH', { enforced: false }, superAdminId);
     expect(disabled.status).toBe(200);
     expect(await disabled.json()).toEqual({ data: { version: '1.5.0', enforced: false } });
     expect((await request('/api/v1/me', { headers: auth(userId) })).status).toBe(200);
+    expect((await json(setPath, 'PUT', { version: 'v2.0-beta' }, superAdminId)).status).toBe(200);
+
+    // Cannot re-enable enforcement while APP_VERSION is non-semantic.
+    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(400);
+    expect((await json(setPath, 'PUT', { version: '1.5.0' }, superAdminId)).status).toBe(200);
+    const reenabled = await json(setPath, 'PATCH', { enforced: true }, superAdminId);
+    expect(reenabled.status).toBe(200);
+    expect(await reenabled.json()).toEqual({ data: { version: '1.5.0', enforced: true } });
   });
 
   it('blocks outdated or missing version header for USER accounts and compares build numbers', async () => {
     expect((await json(setPath, 'PUT', { version: '2.5.22' }, superAdminId)).status).toBe(200);
-    expect((await json(setPath, 'PATCH', { enforced: true }, superAdminId)).status).toBe(200);
 
     for (const versionHeader of [undefined, '', '2.5', 'v2.5.22', '2.5.21', '1.9.9', '2.5.21+999']) {
       const headers = { ...auth(userId), ...(versionHeader !== undefined ? { version: versionHeader } : {}) };

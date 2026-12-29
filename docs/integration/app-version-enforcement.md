@@ -1,6 +1,6 @@
 # Mobile app version enforcement
 
-The `APP_VERSION` row in `app_settings` stores both the minimum required version (`value`) and whether the server actively blocks older clients (`enabled`, exposed as `enforced`, defaulting to `false`).
+The `APP_VERSION` row in `app_settings` stores both the minimum required version (`value`) and whether the server actively blocks older clients (`enabled`, exposed as `enforced`, defaulting to `true`). Enforcement only blocks requests once `APP_VERSION` is set.
 
 All authenticated users (`USER`, `ADMIN`, and `SUPER_ADMIN`) are checked when `enforced` is `true`. `GET /api/v1/health`, `GET /api/v1/app-version`, `POST /api/v1/auth/logout`, `DELETE /api/v1/me`, and `/api/v1/admin/settings/*` are always exempt so super admins cannot lock themselves out of managing the setting.
 
@@ -14,7 +14,7 @@ Authorization: Bearer <administrator Firebase token>
 ```
 
 ```json
-{ "data": { "version": "1.5.0", "enforced": false } }
+{ "data": { "version": "1.5.0", "enforced": true } }
 ```
 
 Set the minimum version (super admin):
@@ -68,6 +68,6 @@ version: 2.5.22
 
 ## Rollout order
 
-1. Deploy the backend (enforcement starts `false`).
+1. Deploy the backend (enforcement defaults to `true`, and takes effect once `APP_VERSION` is set).
 2. Ship the mobile build that includes file protection, sends `version`, and handles `426 APP_UPDATE_REQUIRED`.
-3. Once the new build is live in the stores, set `APP_VERSION` via `PUT /api/v1/admin/settings/app-version` and enable enforcement via `PATCH /api/v1/admin/settings/app-version` with `{ "enforced": true }`. Older builds without the `version` header are immediately blocked.
+3. Once the new build is live in the stores, set `APP_VERSION` via `PUT /api/v1/admin/settings/app-version` (or toggle enforcement with `PATCH /api/v1/admin/settings/app-version`). Older builds without the `version` header are immediately blocked.

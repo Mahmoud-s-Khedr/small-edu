@@ -36,7 +36,7 @@ adminSettingsRoutes.put('/app-version', requireSuperAdmin, async (c) => {
   if (current.enforced && !parseAppVersion(version)) {
     throw badRequest('Version must be semantic (e.g. 1.2.0 or 1.2.0+5) while app version enforcement is enabled');
   }
-  await c.env.DB.prepare(`INSERT INTO app_settings (key, enabled, value, updated_at) VALUES (?, 0, ?, ?)
+  await c.env.DB.prepare(`INSERT INTO app_settings (key, enabled, value, updated_at) VALUES (?, 1, ?, ?)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`)
     .bind(APP_VERSION, version, Date.now()).run();
   console.info(JSON.stringify({ action: 'app_version_updated', actorId: c.get('user').id, version }));
