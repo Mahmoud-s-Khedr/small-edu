@@ -185,3 +185,9 @@ export const appSettings = sqliteTable('app_settings', {
   value: text('value'),
   updatedAt: integer('updated_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => [check('app_settings_enabled_check', sql`${table.enabled} IN (0, 1)`)]);
+
+// Trigger-maintained row counts for fast unfiltered pagination totals.
+export const tableCounts = sqliteTable('table_counts', {
+  tableName: text('table_name').primaryKey(),
+  rowCount: integer('row_count').notNull().default(0),
+}, (table) => [check('table_counts_nonnegative', sql`${table.rowCount} >= 0`)]);

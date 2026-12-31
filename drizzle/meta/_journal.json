@@ -99,6 +99,13 @@
       "when": 1798011910448,
       "tag": "0013_lecture_subject_index_and_cleanup",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1798714280999,
+      "tag": "0014_table_counts",
+      "breakpoints": true
     }
   ]
 }

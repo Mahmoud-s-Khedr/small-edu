@@ -2,7 +2,7 @@ import { and, count, desc, eq, gte, lte, type SQL } from 'drizzle-orm';
 import { ApiRouter } from '../openapi';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { flashcards, lectureMaterials, lectures, modules, uploads } from '../db/schema';
+import { flashcards, lectureMaterials, lectures, modules, tableCounts, uploads } from '../db/schema';
 import { moduleAccessStatus, moduleFields } from '../lib/access';
 import { conflict, forbidden, notFound } from '../lib/errors';
 import { pagination, paginationQuery } from '../lib/pagination';
@@ -47,16 +47,16 @@ lectureRoutes.get('/', async (c) => {
   if (query.to) filters.push(lte(lectures.lectureDate, query.to));
   const where = filters.length ? and(...filters) : undefined;
   const database = db(c.env.DB);
-  // The non-null module foreign key guarantees one joined row per lecture.
-  const countLectures = database.select({ total: count() }).from(lectures);
-  const total = query.academicYear || query.semester
-    ? countLectures.innerJoin(modules, eq(lectures.moduleId, modules.id))
-    : countLectures;
-  const [items, totalRow] = await Promise.all([
-    database.select({ lecture: lectures, module: moduleFields(c.get('user')) }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
-      .where(where).orderBy(desc(lectures.lectureDate)).limit(p.limit).offset(p.offset),
-    total.where(where).get(),
-  ]);
+  const itemsQuery = database.select({ lecture: lectures, module: moduleFields(c.get('user')) }).from(lectures)
+    .innerJoin(modules, eq(lectures.moduleId, modules.id))
+    .where(where).orderBy(desc(lectures.lectureDate)).limit(p.limit).offset(p.offset);
+  const totalQuery = !where
+    ? database.select({ total: tableCounts.rowCount }).from(tableCounts).where(eq(tableCounts.tableName, 'lectures'))
+    // The non-null module foreign key guarantees one joined row per lecture.
+    : (query.academicYear || query.semester
+      ? database.select({ total: count() }).from(lectures).innerJoin(modules, eq(lectures.moduleId, modules.id))
+      : database.select({ total: count() }).from(lectures)).where(where);
+  const [items, totalRow] = await Promise.all([itemsQuery, totalQuery.get()]);
   return c.json({ data: items.map(({ lecture, module }) => {
     const canWatch = module.access_status === 'approved' || module.access_status === 'full_access';
     return { ...lecture, videoUrl: canWatch ? lecture.videoUrl : null, videoLocked: !canWatch, academicYear: module.academicYear, semester: module.semester, module };

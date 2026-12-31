@@ -2,7 +2,7 @@ import { and, count, desc, eq, gte, lte, type SQL } from 'drizzle-orm';
 import { ApiRouter } from '../openapi';
 import { z } from 'zod';
 import { db } from '../db/client';
-import { flashcards, lectureMaterials, lectures, modules } from '../db/schema';
+import { flashcards, lectureMaterials, lectures, modules, tableCounts } from '../db/schema';
 import { conflict, notFound } from '../lib/errors';
 import { pagination, paginationQuery } from '../lib/pagination';
 import { facultyNameInput, lectureInput, lecturePatch, moduleIdParam, moduleInput, modulePatch } from '../lib/validation';
@@ -45,9 +45,12 @@ moduleRoutes.get('/', async (c) => {
   const where = filters.length ? and(...filters) : undefined;
   const p = pagination(query);
   const database = db(c.env.DB);
+  const totalQuery = where
+    ? database.select({ total: count() }).from(modules).where(where)
+    : database.select({ total: tableCounts.rowCount }).from(tableCounts).where(eq(tableCounts.tableName, 'modules'));
   const [items, [totalRow]] = await database.batch([
     database.select(moduleFields(c.get('user'))).from(modules).where(where).orderBy(desc(modules.createdAt)).limit(p.limit).offset(p.offset),
-    database.select({ total: count() }).from(modules).where(where),
+    totalQuery,
   ]);
   return c.json({ data: items, meta: { ...p, total: totalRow?.total ?? 0 } });
 });

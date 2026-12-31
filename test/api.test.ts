@@ -4,6 +4,7 @@ import appVersionMigration from '../drizzle/0010_app_version.sql?raw';
 import lectureCountsMigration from '../drizzle/0011_lecture_counts.sql?raw';
 import orderIndexesMigration from '../drizzle/0012_booking_and_module_order_indexes.sql?raw';
 import lectureSubjectIndexMigration from '../drizzle/0013_lecture_subject_index_and_cleanup.sql?raw';
+import tableCountsMigration from '../drizzle/0014_table_counts.sql?raw';
 import { invalidateFacultiesCache } from '../src/lib/cache';
 import migration from '../drizzle/0000_initial.sql?raw';
 import identityMigration from '../drizzle/0001_ordinary_morbius.sql?raw';
@@ -186,6 +187,12 @@ beforeAll(async () => {
   ]));
   expect(indexNames).not.toContain('lectures_module_idx');
   expect(indexNames).not.toContain('mcq_choices_question_idx');
+  await env.DB.batch(tableCountsMigration.split('--> statement-breakpoint').map((statement) => env.DB.prepare(statement)));
+  expect((await env.DB.prepare('SELECT table_name, row_count FROM table_counts ORDER BY table_name').all()).results)
+    .toEqual([
+      { table_name: 'lectures', row_count: 1 },
+      { table_name: 'modules', row_count: 1 },
+    ]);
 
 });
 
@@ -1932,5 +1939,57 @@ describe('mobile app version', () => {
     });
     expect(preflight.status).toBe(204);
     expect(preflight.headers.get('Access-Control-Allow-Headers')?.toLowerCase()).toContain('version');
+  });
+
+  it('maintains exact unfiltered totals for modules and lectures via triggers, including cascade deletes', async () => {
+    const getTotals = async () => {
+      const [mRes, lRes] = await Promise.all([
+        request('/api/v1/modules', { headers: auth(userId) }),
+        request('/api/v1/lectures', { headers: auth(userId) }),
+      ]);
+      expect(mRes.status).toBe(200);
+      expect(lRes.status).toBe(200);
+      const mBody = await mRes.json() as { meta: { total: number } };
+      const lBody = await lRes.json() as { meta: { total: number } };
+      return { modules: mBody.meta.total, lectures: lBody.meta.total };
+    };
+
+    expect(await getTotals()).toEqual({ modules: 0, lectures: 0 });
+
+    const m1Res = await json('/api/v1/modules', 'POST', {
+      title: 'Cardiology', number: '101', facultyName: 'Helwan', academicYear: '2', semester: '1', priceCents: 0,
+    });
+    const m2Res = await json('/api/v1/modules', 'POST', {
+      title: 'Neurology', number: '102', facultyName: 'Helwan', academicYear: '2', semester: '1', priceCents: 0,
+    });
+    expect(m1Res.status).toBe(201);
+    expect(m2Res.status).toBe(201);
+    const m1 = (await m1Res.json() as { data: { id: string } }).data.id;
+    const m2 = (await m2Res.json() as { data: { id: string } }).data.id;
+    expect(await getTotals()).toEqual({ modules: 2, lectures: 0 });
+
+    const createLecture = async (modId: string, title: string) => {
+      const res = await json(`/api/v1/modules/${modId}/lectures`, 'POST', {
+        title, subject: 'Anatomy', lectureDate: '2026-10-01T10:00:00.000Z',
+      });
+      expect(res.status).toBe(201);
+      return (await res.json() as { data: { id: string } }).data.id;
+    };
+
+    const l1 = await createLecture(m1, 'Heart 1');
+    await createLecture(m1, 'Heart 2');
+    await createLecture(m2, 'Brain 1');
+    expect(await getTotals()).toEqual({ modules: 2, lectures: 3 });
+
+    // Direct lecture delete decrements lectures count only.
+    expect((await request(`/api/v1/lectures/${l1}`, { method: 'DELETE', headers: auth(adminId) })).status).toBe(204);
+    expect(await getTotals()).toEqual({ modules: 2, lectures: 2 });
+
+    // Deleting a module cascades to its remaining lecture and decrements both counts.
+    expect((await request(`/api/v1/modules/${m1}`, { method: 'DELETE', headers: auth(adminId) })).status).toBe(204);
+    expect(await getTotals()).toEqual({ modules: 1, lectures: 1 });
+
+    expect((await request(`/api/v1/modules/${m2}`, { method: 'DELETE', headers: auth(adminId) })).status).toBe(204);
+    expect(await getTotals()).toEqual({ modules: 0, lectures: 0 });
   });
 });
